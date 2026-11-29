@@ -6,7 +6,8 @@
 ---
 
 ## 1. 服务器前置要求
-- Ubuntu 22.04 / 24.04 海外 VPS（推荐 `2C4G`；**若使用 `2C2G` / `1.6Gi` 可用内存机器**，构建前务必先挂载 `4GB` Swap 并采用“后端串行构建 → 前端单独构建”，详见 [首次部署复盘手册](./DEPLOYMENT_POSTMORTEM_2026-11-27.md)）
+- Ubuntu 22.04 / 24.04 海外 VPS（推荐 `2C4G`；**若使用 `2C2G` / `1.6Gi` 可用内存机器**，部署前务必先挂载 `4GB` Swap 并使用仓库内置的一键脚本 [deploy_prod.sh](../scripts/deploy_prod.sh) 走“停服释放物理内存 → 单核限额构建前端”，详见 [首次部署复盘手册](./DEPLOYMENT_POSTMORTEM_2026-11-27.md)）
+- **参考容量基线**（定位 A + Cloudflare 代理）：`2C2G` 约支持 **`30~80` 人同时常规浏览** / **`5~15` 人同时重度查询**（冷门 GEX 或 AI SSE，受单 `uvicorn` 与 15 连接 DB 池约束）；升级至 `2C4G` 并开启 `--workers 2` 后可扩至 **`100~250` 人浏览** / **`10~30` 人重度并发**。
 - 已安装 Docker & Docker Compose Plugin（阿里云等海外机房若默认内网 DNS 导致境外域名解析异常，建议为系统 `systemd-resolved` 与 `/etc/docker/daemon.json` 配置 `"dns": ["1.1.1.1", "8.8.8.8"]`）
 - 已解析至服务器公网 IP 的域名（推荐 Cloudflare DNS：**首次签发证书前保持灰色云朵 DNS Only**，待网站 HTTPS 正常打开后再切 **`Full (strict)` + 橙色云朵代理**）
 
@@ -55,7 +56,13 @@ ADMIN_API_TOKEN=请替换为高强度管理员令牌
 > - `docker-compose.dev.yml` 与 `docker-compose.prod.yml` 共用 `marketelite-frontend:latest` 镜像标签且内置不同 `NEXT_PUBLIC_API_BASE_URL`（本地 `:8100` vs 生产同源 `""`）。同机测试生产配置前务必执行 `docker compose -f docker-compose.prod.yml build frontend` 重建镜像，切勿直接复用本地 dev 镜像。
 
 ```bash
-# 标准 2C4G+ 一键启动（2C2G 机器建议分步 build 后执行 up -d --no-build）
+# 推荐：全机型通用一键更新/部署（<2.6Gi 内存自动切 2C2G 安全模式：停服释放内存 + --cpus=1 --memory=1050m 编译前端；仅改后端则秒过且不重编前端）
+bash scripts/deploy_prod.sh
+
+# 首次部署前若尚未拉代码或需强制全量重编，可追加：
+bash scripts/deploy_prod.sh --skip-pull --force-backend --force-frontend
+
+# 标准 2C4G+ 手动启动方式（不停止在运行容器；已内置 NODE_OPTIONS=--max-old-space-size=450 与依赖缓存分层）
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps
 ```

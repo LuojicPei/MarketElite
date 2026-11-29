@@ -2,6 +2,7 @@ services:
   postgres:
     build:
       context: ./infra/postgres
+    image: marketelite-postgres:latest
     container_name: marketelite-prod-postgres
     restart: unless-stopped
     environment:
@@ -33,6 +34,7 @@ services:
   phoenix:
     build:
       context: ./infra/phoenix
+    image: marketelite-phoenix:latest
     container_name: marketelite-prod-phoenix
     profiles: ["observability"]
     restart: unless-stopped
@@ -47,6 +49,7 @@ services:
   api:
     build:
       context: ./backend
+    image: marketelite-api:latest
     container_name: marketelite-prod-api
     restart: unless-stopped
     env_file:
@@ -76,6 +79,7 @@ services:
   worker:
     build:
       context: ./backend
+    image: marketelite-worker:latest
     container_name: marketelite-prod-worker
     restart: unless-stopped
     command: ["arq", "app.workers.scheduler.WorkerSettings"]
@@ -100,6 +104,7 @@ services:
       args:
         # Empty base URL uses same-origin Caddy routing (`https://domain/api/...`)
         NEXT_PUBLIC_API_BASE_URL: ""
+    image: marketelite-frontend:latest
     container_name: marketelite-prod-frontend
     restart: unless-stopped
     depends_on:

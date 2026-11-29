@@ -11,6 +11,7 @@
   - `frontend/` — Next.js 14 App Router workstation (`:3100`), 3-theme Liquid Glass UI, TradingView Lightweight Charts, ECharts, and `react-grid-layout`.
   - `evals/` — 4-Track full-stack eval datasets (`54` cases total across `evals/datasets/`) & deterministic Track 1 runner (`evals/run_eval.py`, `32` golden cases).
   - `docs/` & `infra/` — PostgreSQL 16 (`pgvector`) init SQL, Caddy reverse proxy (`infra/caddy/Caddyfile`), deployment & architecture docs.
+  - `scripts/` — Production deployment automation ([deploy_prod.sh](./scripts/deploy_prod.sh)), auto-adapting between `2C2G` bounded builds and `2C4G+` standard builds.
 - **Dev vs Production Compose Topology**:
   - **Local Dev**: `docker compose -f docker-compose.dev.yml --profile web up -d` launches `marketelite-postgres` (`:5433`), `marketelite-redis` (`:6380`), `marketelite-phoenix` (`:6007`), and `marketelite-frontend` (`:3100`), paired with local Uvicorn (`cd backend && python run.py` on `:8100`).
   - **Public VPS Prod**: [docker-compose.prod.yml](./docker-compose.prod.yml) runs `postgres`, `redis` (`--maxmemory 128mb`), `api`, `worker`, `frontend`, and `caddy` (`:80/:443`), with `phoenix` gated behind `--profile observability`.
@@ -47,8 +48,11 @@
    - `@media (min-width: 1280px) and (max-width: 1759px)` sets `html { font-size: 90% }` alongside `OverviewBentoGrid` (`isLaptopScale = width >= 1200 && width < 1700` -> `gridRowHeight = 23`, `gridMargin = [11, 11]`), keeping `1920px+` / `2560×1440` untouched at `100%`. Header nav stays single-row via `min-[1360px]:flex-nowrap`.
    - Fonts load locally from `@fontsource` packages — never re-introduce build-time `next/font/google` fetches.
 
-7. **Low-RAM VPS & Probe Guardrails** ([check_keys.py](./backend/scripts/check_keys.py))
+7. **Low-RAM VPS (`2C2G`) & Build/Probe Guardrails** ([check_keys.py](./backend/scripts/check_keys.py), [deploy_prod.sh](./scripts/deploy_prod.sh), [backend/Dockerfile](./backend/Dockerfile), [frontend/Dockerfile](./frontend/Dockerfile))
    - CFTC COT probe must use Socrata v2 `/resource/6dca-aqww.json?$limit=1` (never `/api/v3/` which streams entire historical history and OOMs `2C2G` hosts) via `_bounded_probe_get` (`12s` timeout + `4 MiB` byte cap).
+   - Both [backend/.dockerignore](./backend/.dockerignore) and [frontend/.dockerignore](./frontend/.dockerignore) exclude `.venv/`, `tests/`, `node_modules/`, and `.next/`; [backend/Dockerfile](./backend/Dockerfile) installs `pyproject.toml` dependencies before `COPY app scripts` (`PYTHONPATH=/app`) and strips the empty dist-info stub so Python edits rebuild in `< 1s` (`api` image shared with `worker`).
+   - [frontend/Dockerfile](./frontend/Dockerfile) locks installs via [frontend/package-lock.json](./frontend/package-lock.json), sets `NODE_OPTIONS=--max-old-space-size=450` + `NEXT_TELEMETRY_DISABLED=1` inside `builder` (isolated from `runner`), and defaults `NEXT_BUILD_CMD="npx next build --no-lint"` (still runs `tsc` typecheck).
+   - Always update `1.6Gi` / `2C2G` VPS hosts with `bash scripts/deploy_prod.sh` (stops containers + drops page cache when `MemTotal < 2600MiB`, compiles `frontend/` inside `--cpus=1 --memory=1050m --memory-swap=1200m`, brings stack up `--no-build`, and verifies `/health` + DQ). Never run an unbounded `docker compose build` while all 6 containers are running on `2C2G`.
 
 ---
 

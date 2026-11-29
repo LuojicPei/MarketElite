@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+build/
+dist/
+.turbo/
+.git/
+.env
+.env.*
+npm-debug.log*

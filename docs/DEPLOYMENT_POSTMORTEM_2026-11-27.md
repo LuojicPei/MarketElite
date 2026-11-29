@@ -107,4 +107,18 @@
 - [docker-compose.prod.yml](../docker-compose.prod.yml) & [.env.example](../.env.example)：`phoenix` 设为按需 `observability` Profile（补齐 `PHOENIX_ENABLE_AUTH: "false"`），默认 `ENABLE_TELEMETRY=${PROD_ENABLE_TELEMETRY:-false}`，`redis` 上限调优为 `128mb`，`api` 增加 `start_period: 30s` 健康检查宽限期。
 - [docs/DEPLOY_VPS.md](./DEPLOY_VPS.md)：补充 2C2G Swap、Docker DNS `1.1.1.1`、串行构建与“先灰云签证书 → 后橙云 `Full (strict)`”操作规范。
 
+---
+
+## 4. 二次发版复盘补记（2026-11-29 `v1.0.1`：固化 `2C2G` 安全构建配方）
+
+1. **新发现隐患**：在 `v1.0.1` 热更新 `dailystocklab.com` 时，尽管 `4.0Gi` Swap 已启用，但在仍有 `postgres`/`redis`/`caddy` 运行（可用物理内存 `997 Mi`）时直接跑默认 `docker compose build frontend`，导致无内存上限的 `npm run build`（并发 `eslint` + `tsc` + webpack worker）打满物理内存并陷入硬盘 Swap 锁死；同时旧版 [backend/Dockerfile](../backend/Dockerfile) 缺乏 `.dockerignore` 且把 `COPY app` 放在 `pip install .` 之前，每次改动一行代码都会重走全量 `pip` 解析。
+2. **容器级内存基准实测（`node:24-alpine` 单核限额）**：
+   - `npm install` 匿名 RSS 峰值：`382.2 MiB`；
+   - `NODE_OPTIONS="--max-old-space-size=384"` + `850 MiB` 零 Swap 限额：`next build --no-lint` 在编译中途 OOM 失败；
+   - `NODE_OPTIONS="--max-old-space-size=450"` + `950 MiB` 零 Swap 限额：`npx next build --no-lint`（保留完整 TypeScript 类型检查）稳定通过，匿名 RSS 峰值 **`866.4 MiB`**；`--cpus=1 --memory=1050m --memory-swap=1050m` 端到端产出轻量运行镜像并实测 HTTP `200`。
+3. **代码级永久固化**：
+   - **后端缓存与上下文瘦身**：新增 [backend/.dockerignore](../backend/.dockerignore)，调整 [backend/Dockerfile](../backend/Dockerfile) 为先装 `pyproject.toml` 依赖再拷贝 `app/` 与 `scripts/`（`PYTHONPATH=/app`），并显式统一 [docker-compose.prod.yml](../docker-compose.prod.yml) 镜像 tag（`api` 与 `worker` 共用同一构建结果）。
+   - **前端锁版本与防 OOM 护栏**：新增 [frontend/.dockerignore](../frontend/.dockerignore) 与 [frontend/package-lock.json](../frontend/package-lock.json)；在 [frontend/Dockerfile](../frontend/Dockerfile) `builder` 阶段注入 `NODE_BUILD_MAX_OLD_SPACE_SIZE=450`、`NEXT_TELEMETRY_DISABLED=1` 与 `NEXT_BUILD_CMD="npx next build --no-lint"`（与 `runner` 阶段隔离）。
+   - **一键防 OOM 发布脚本**：新增 [scripts/deploy_prod.sh](../scripts/deploy_prod.sh)，自动识别宿主机总内存（`< 2600 MiB` 启用低内存模式）、按 `git diff` 跳过未改动端（仅改后端零停服）、在需要重编前端时先安全 `stop` 全栈释放缓存，再用 `--cpus=1 --memory=1050m --memory-swap=1200m` 受控构建并自动完成 `/health` 与 DQ 验收。
+
 > 后续 11-28 至 11-29 完成的全站静默刷新、自选股持久化、期权/链上/MOC 容错、Discover 21 条新闻防降级与笔记本 90% 比例适配，详见 [CHANGELOG.md](../CHANGELOG.md) 与 [AGENTS.md](../AGENTS.md)。
