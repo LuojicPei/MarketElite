@@ -21,7 +21,7 @@ services:
     image: public.ecr.aws/docker/library/redis:7-alpine
     container_name: marketelite-prod-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
     volumes:
       - marketelite_prod_redis:/data
     healthcheck:
@@ -34,9 +34,11 @@ services:
     build:
       context: ./infra/phoenix
     container_name: marketelite-prod-phoenix
+    profiles: ["observability"]
     restart: unless-stopped
     environment:
       PHOENIX_WORKING_DIR: /data
+      PHOENIX_ENABLE_AUTH: "false"
     volumes:
       - marketelite_prod_phoenix:/data
     ports:
@@ -51,6 +53,7 @@ services:
       - .env
     environment:
       APP_ENV: production
+      ENABLE_TELEMETRY: ${PROD_ENABLE_TELEMETRY:-false}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-marketelite}:${POSTGRES_PASSWORD:-marketelite_change_me}@postgres:5432/${POSTGRES_DB:-marketelite}
       CHECKPOINT_DB_URI: postgresql://${POSTGRES_USER:-marketelite}:${POSTGRES_PASSWORD:-marketelite_change_me}@postgres:5432/${POSTGRES_DB:-marketelite}?sslmode=disable
       REDIS_URL: redis://redis:6379/0
@@ -68,6 +71,7 @@ services:
       interval: 20s
       timeout: 5s
       retries: 5
+      start_period: 30s
 
   worker:
     build:
@@ -79,6 +83,7 @@ services:
       - .env
     environment:
       APP_ENV: production
+      ENABLE_TELEMETRY: ${PROD_ENABLE_TELEMETRY:-false}
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-marketelite}:${POSTGRES_PASSWORD:-marketelite_change_me}@postgres:5432/${POSTGRES_DB:-marketelite}
       CHECKPOINT_DB_URI: postgresql://${POSTGRES_USER:-marketelite}:${POSTGRES_PASSWORD:-marketelite_change_me}@postgres:5432/${POSTGRES_DB:-marketelite}?sslmode=disable
       REDIS_URL: redis://redis:6379/0

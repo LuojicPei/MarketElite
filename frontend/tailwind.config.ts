@@ -10,9 +10,9 @@ const config: Config = {
   theme: {
     extend: {
       fontFamily: {
-        sans: ["var(--font-inter)", "system-ui", "sans-serif"],
-        serif: ["var(--font-instrument-serif)", "Georgia", "serif"],
-        mono: ["var(--font-jetbrains-mono)", "monospace"],
+        sans: ["var(--font-inter)", "'Inter Variable'", "system-ui", "sans-serif"],
+        serif: ["var(--font-instrument-serif)", "'Instrument Serif'", "Georgia", "serif"],
+        mono: ["var(--font-jetbrains-mono)", "'JetBrains Mono Variable'", "monospace"],
       },
       colors: {
         silk: {
