@@ -32,6 +32,7 @@ _IMG_BYTES_PREFIX = "marketelite:news:imgbytes:v9:"
 _PREWARM_TASKS: set[asyncio.Task[Any]] = set()
 _ACTIVE_PREWARM_IDS: set[str] = set()
 _INFLIGHT_ARTICLE_TASKS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, Any] | None]]] = {}
+_INFLIGHT_LIST_TASKS: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Task[dict[str, Any]]]] = {}
 
 _LOGO_URL_BLOCKLIST = (
     "finnhub/logo",
@@ -229,6 +230,33 @@ def _infer_category_zh(headline: str) -> str:
     return "宏观要闻"
 
 
+_RSS_HOST_SOURCE_MAP: tuple[tuple[str, str], ...] = (
+    ("fool.com", "Motley Fool"),
+    ("247wallst.com", "24/7 Wall St."),
+    ("tikr.com", "TIKR"),
+    ("euronews.com", "Euronews"),
+    ("zacks.com", "Zacks"),
+    ("barchart.com", "Barchart"),
+    ("thestreet.com", "TheStreet"),
+    ("qz.com", "Quartz"),
+    ("apnews.com", "Associated Press"),
+    ("cnbc.com", "CNBC"),
+    ("reuters.com", "Reuters"),
+    ("insidermonkey.com", "Insider Monkey"),
+)
+
+
+def _infer_rss_source_from_url(link: str, fallback: str) -> str:
+    """Resolve true originating outlet when syndicator RSS feeds omit <source>."""
+    if fallback != "Yahoo Finance" or not link:
+        return fallback
+    host = urlparse(link).netloc.lower()
+    for dom, label in _RSS_HOST_SOURCE_MAP:
+        if host == dom or host.endswith(f".{dom}"):
+            return label
+    return fallback
+
+
 def _parse_rss_feed(xml_text: str, default_source: str) -> list[dict[str, Any]]:
     """Parse RSS/Atom XML into candidate news dicts, pulling media/enclosure/description photos."""
     if not xml_text or "<" not in xml_text:
@@ -245,15 +273,17 @@ def _parse_rss_feed(xml_text: str, default_source: str) -> list[dict[str, Any]]:
         pub_raw = (item.findtext("pubDate") or item.findtext("{http://purl.org/dc/elements/1.1/}date") or "").strip()
         desc_raw = (item.findtext("description") or "").strip()
         src_el = item.find("source")
-        src_name = (src_el.text.strip() if src_el is not None and src_el.text else "") or default_source
+        raw_src_name = (src_el.text.strip() if src_el is not None and src_el.text else "") or default_source
 
         # Strip Google News outlet suffix ("Headline - Reuters") cleanly
         if default_source == "Google News" and " - " in title:
             parts = title.rsplit(" - ", 1)
             if len(parts[1]) <= 36:
                 title = parts[0].strip()
-                if not src_name or src_name == "Google News":
-                    src_name = parts[1].strip()
+                if not raw_src_name or raw_src_name == "Google News":
+                    raw_src_name = parts[1].strip()
+
+        src_name = _infer_rss_source_from_url(link, raw_src_name)
 
         img_url: str | None = None
         for tag_end in ("}content", "}thumbnail", "enclosure"):
@@ -368,6 +398,7 @@ _PAYWALL_DIRECT_DOMAINS = (
     "investing.com",
     "seekingalpha.com",
     "investors.com",
+    "marketwatch.com",
     "news.google.com",
 )
 
@@ -406,7 +437,7 @@ async def _verify_image_url(client: httpx.AsyncClient, url: str) -> bool:
                 "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                 **({"Referer": referer} if referer else {}),
             },
-            timeout=4.0,
+            timeout=6.0,
         ) as resp:
             if resp.status_code not in (200, 206):
                 return False
@@ -428,7 +459,7 @@ async def _scrape_article_html(client: httpx.AsyncClient, url: str) -> str:
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
             },
-            timeout=5.5,
+            timeout=7.5,
         )
         if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", "").lower():
             try:
@@ -446,7 +477,18 @@ async def _verify_candidate_media_and_text(
     *,
     verify_images: bool,
     verify_full_text: bool,
+    sem: asyncio.Semaphore | None = None,
 ) -> tuple[bool, list[dict[str, Any]]]:
+    if sem is not None:
+        async with sem:
+            return await _verify_candidate_media_and_text(
+                client,
+                item,
+                verify_images=verify_images,
+                verify_full_text=verify_full_text,
+                sem=None,
+            )
+
     has_img = bool(item.get("image_url"))
     existing_blocks = list(item.get("pre_extracted_blocks") or [])
     existing_content = [b for b in existing_blocks if b.get("type") in {"paragraph", "list", "quote"}]
@@ -556,6 +598,7 @@ async def fetch_discover_candidates(
         rss_sources = (
             ("rss_cnbc", "CNBC", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"),
             ("rss_cnbc_inv", "CNBC", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069"),
+            ("rss_cnbc_tech", "CNBC", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910"),
             ("rss_yf", "Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=^GSPC,^IXIC,^DJI,SPY,QQQ,NVDA,AAPL,MSFT,TSLA,AMZN,META&region=US&lang=en-US"),
             ("rss_mw", "MarketWatch", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
         )
@@ -660,7 +703,8 @@ async def fetch_discover_candidates(
                 continue
 
             if tag in rss_tag_to_source:
-                parsed_rss = _parse_rss_feed(res.text, rss_tag_to_source[tag])
+                channel_src = rss_tag_to_source[tag]
+                parsed_rss = _parse_rss_feed(res.text, channel_src)
                 for item in parsed_rss:
                     _add_candidate(
                         headline=item["headline"],
@@ -669,7 +713,7 @@ async def fetch_discover_candidates(
                         source=item["source"],
                         published_at=item["published_at"],
                         summary=item["summary"],
-                        allow_no_photo=bool(item["source"] in {"CNBC", "Yahoo Finance"}),
+                        allow_no_photo=bool(channel_src in {"CNBC", "Yahoo Finance"}),
                     )
                 continue
 
@@ -822,39 +866,55 @@ async def fetch_discover_candidates(
                 diversified.append(x)
             else:
                 overflow.append(x)
-        top_pool = (diversified + overflow)[:56]
+        top_pool = (diversified + overflow)[:72]
 
         if (verify_images or verify_full_text) and top_pool:
-            checks = await asyncio.gather(
-                *(
-                    _verify_candidate_media_and_text(
-                        client,
-                        item,
-                        verify_images=verify_images,
-                        verify_full_text=verify_full_text,
-                    )
-                    for item in top_pool
-                ),
-                return_exceptions=True,
-            )
+            verify_sem = asyncio.Semaphore(10)
             verified: list[dict[str, Any]] = []
-            for item, res in zip(top_pool, checks, strict=False):
-                if isinstance(res, BaseException):
-                    continue
-                ok, blocks = res
-                if ok:
-                    if blocks:
-                        item["pre_extracted_blocks"] = blocks
-                    verified.append(item)
-            if verify_full_text and verified:
+            # Verify top 34 candidates first with bounded concurrency (avoids head-of-line stalling);
+            # run remaining tail only if < 24 verified.
+            for w_start, w_end in ((0, 34), (34, len(top_pool))):
+                wave = top_pool[w_start:w_end]
+                if not wave:
+                    break
+                checks = await asyncio.gather(
+                    *(
+                        _verify_candidate_media_and_text(
+                            client,
+                            item,
+                            verify_images=verify_images,
+                            verify_full_text=verify_full_text,
+                            sem=verify_sem,
+                        )
+                        for item in wave
+                    ),
+                    return_exceptions=True,
+                )
+                for item, res in zip(wave, checks, strict=False):
+                    if isinstance(res, BaseException):
+                        continue
+                    ok, blocks = res
+                    if ok:
+                        if blocks:
+                            item["pre_extracted_blocks"] = blocks
+                        verified.append(item)
+                if len(verified) >= 24:
+                    break
+            if verify_full_text:
                 return verified[:24]
-            if len(verified) >= 1:
+            if verified:
                 return verified[:24]
+        if verify_full_text:
+            return []
         return [it for it in top_pool if it.get("image_url")][:24] or top_pool[:24]
 
     if http_client is not None:
         return await _run(http_client)
-    async with httpx.AsyncClient(follow_redirects=True) as client:
+    async with httpx.AsyncClient(
+        follow_redirects=True,
+        timeout=httpx.Timeout(connect=5.0, read=7.5, write=5.0, pool=20.0),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    ) as client:
         return await _run(client)
 
 
@@ -940,228 +1000,290 @@ async def get_or_refresh_discover_news(
     """Return cached zero-LLM Chinese Discover news items and silently pre-translate bodies in background."""
     should_prewarm = pretranslate_bg if pretranslate_bg is not None else (http_client is None)
     now_epoch = datetime.now(timezone.utc).timestamp()
-    if not force_refresh or not bypass_cooldown:
-        cached = await cache.read_envelope(DISCOVER_CACHE_KEY)
-        if cached and isinstance(cached.get("payload"), dict):
-            payload = cached["payload"]
-            items = list(payload.get("items") or [])[:limit]
-            recorded_limit = payload.get("requested_limit")
-            has_enough_for_limit = (
-                True
-                if recorded_limit is None
-                else (len(items) >= limit or int(recorded_limit) >= limit)
-            )
-            if items and has_enough_for_limit:
-                soft_fresh = now_epoch < float(cached.get("soft_expires_at") or 0.0)
-                if not force_refresh and soft_fresh:
+
+    cached = await cache.read_envelope(DISCOVER_CACHE_KEY)
+    prev_payload = cached.get("payload") if cached and isinstance(cached.get("payload"), dict) else None
+    prev_raw_items = list(prev_payload.get("items") or []) if prev_payload else []
+    prev_healthy_items = [
+        it
+        for it in prev_raw_items
+        if isinstance(it, dict)
+        and not any(dom in str(it.get("url") or "").lower() for dom in _PAYWALL_DIRECT_DOMAINS)
+    ]
+    has_blocked_cached = len(prev_healthy_items) < len(prev_raw_items)
+    recorded_limit = prev_payload.get("requested_limit") if prev_payload else None
+    is_degraded_cached = (
+        recorded_limit is not None
+        and len(prev_healthy_items) < min(int(recorded_limit), limit)
+        and len(prev_healthy_items) < min(limit, 18)
+    )
+
+    if (not force_refresh or not bypass_cooldown) and prev_payload is not None and cached is not None:
+        items = prev_raw_items[:limit]
+        has_enough_for_limit = (
+            True
+            if recorded_limit is None
+            else (len(items) >= limit or int(recorded_limit) >= limit)
+        )
+        if items and has_enough_for_limit and not has_blocked_cached and not is_degraded_cached:
+            soft_fresh = now_epoch < float(cached.get("soft_expires_at") or 0.0)
+            if not force_refresh and soft_fresh:
+                items, all_ok = await _heal_cached_discover_items(
+                    items,
+                    cache,
+                    full_payload=prev_payload,
+                    http_client=http_client,
+                )
+                if should_prewarm:
+                    schedule_discover_pretranslate([str(it.get("id", "")) for it in items], cache)
+                return {
+                    "status": "ok",
+                    "cache_source": "redis",
+                    "fetched_at": cached.get("fetched_at"),
+                    "translated": all_ok,
+                    "count": len(items),
+                    "items": items,
+                }
+            if force_refresh and not bypass_cooldown:
+                cooldown = await cache.read_envelope(DISCOVER_COOLDOWN_KEY)
+                cd_fresh = bool(cooldown and now_epoch < float(cooldown.get("soft_expires_at") or 0.0))
+                if cooldown and cd_fresh:
                     items, all_ok = await _heal_cached_discover_items(
                         items,
                         cache,
-                        full_payload=payload,
+                        full_payload=prev_payload,
                         http_client=http_client,
                     )
                     if should_prewarm:
                         schedule_discover_pretranslate([str(it.get("id", "")) for it in items], cache)
                     return {
                         "status": "ok",
-                        "cache_source": "redis",
+                        "cache_source": "redis_cooldown",
                         "fetched_at": cached.get("fetched_at"),
                         "translated": all_ok,
                         "count": len(items),
                         "items": items,
                     }
-                if force_refresh and not bypass_cooldown:
-                    cooldown = await cache.read_envelope(DISCOVER_COOLDOWN_KEY)
-                    cd_fresh = bool(cooldown and now_epoch < float(cooldown.get("soft_expires_at") or 0.0))
-                    if cooldown and cd_fresh:
-                        items, all_ok = await _heal_cached_discover_items(
-                            items,
-                            cache,
-                            full_payload=payload,
-                            http_client=http_client,
-                        )
-                        if should_prewarm:
-                            schedule_discover_pretranslate([str(it.get("id", "")) for it in items], cache)
-                        return {
-                            "status": "ok",
-                            "cache_source": "redis_cooldown",
-                            "fetched_at": cached.get("fetched_at"),
-                            "translated": all_ok,
-                            "count": len(items),
-                            "items": items,
-                        }
 
     should_verify_full_text = True if verify_full_text is None else bool(verify_full_text)
-    candidates = await fetch_discover_candidates(
-        settings,
-        http_client=http_client,
-        verify_full_text=should_verify_full_text,
-    )
-    selected = candidates[:limit]
 
-    # Collect all headlines, summaries, and related-article titles for zero-LLM batch translation
-    texts_to_translate: list[str] = []
-    offsets: list[tuple[int, int, list[tuple[int, int]]]] = []
-    for item in selected:
-        hl_idx = len(texts_to_translate)
-        texts_to_translate.append(item["headline"])
-        sum_src = str(item.get("summary") or "").strip()
-        if not sum_src:
-            for blk in item.get("pre_extracted_blocks") or []:
-                btype = blk.get("type")
-                if btype in {"paragraph", "quote"} and blk.get("en"):
-                    plain_lead = _plain_text(str(blk["en"]))
-                    if len(plain_lead) >= 24:
-                        sum_src = plain_lead[:260].rsplit(" ", 1)[0] if len(plain_lead) > 260 else plain_lead
-                        break
-                elif btype == "callout" and blk.get("items_en"):
-                    plain_lead = _plain_text(str((blk.get("items_en") or [""])[0]))
-                    if len(plain_lead) >= 18:
-                        sum_src = plain_lead[:260]
-                        break
+    async def _fetch_translate_and_store() -> dict[str, Any]:
+        candidates = await fetch_discover_candidates(
+            settings,
+            http_client=http_client,
+            verify_full_text=should_verify_full_text,
+        )
+        selected = candidates[:limit]
+
+        # Collect all headlines, summaries, and related-article titles for zero-LLM batch translation
+        texts_to_translate: list[str] = []
+        offsets: list[tuple[int, int, list[tuple[int, int]]]] = []
+        for item in selected:
+            hl_idx = len(texts_to_translate)
+            texts_to_translate.append(item["headline"])
+            sum_src = str(item.get("summary") or "").strip()
+            if not sum_src:
+                for blk in item.get("pre_extracted_blocks") or []:
+                    btype = blk.get("type")
+                    if btype in {"paragraph", "quote"} and blk.get("en"):
+                        plain_lead = _plain_text(str(blk["en"]))
+                        if len(plain_lead) >= 24:
+                            sum_src = plain_lead[:260].rsplit(" ", 1)[0] if len(plain_lead) > 260 else plain_lead
+                            break
+                    elif btype == "callout" and blk.get("items_en"):
+                        plain_lead = _plain_text(str((blk.get("items_en") or [""])[0]))
+                        if len(plain_lead) >= 18:
+                            sum_src = plain_lead[:260]
+                            break
+                if sum_src:
+                    item["summary"] = sum_src
+            sum_idx = -1
             if sum_src:
-                item["summary"] = sum_src
-        sum_idx = -1
-        if sum_src:
-            sum_idx = len(texts_to_translate)
-            texts_to_translate.append(sum_src)
-        rel_pairs: list[tuple[int, int]] = []
-        for r_idx, rel in enumerate(item.get("related_articles") or []):
-            rt_idx = len(texts_to_translate)
-            texts_to_translate.append(rel["headline"])
-            rel_pairs.append((r_idx, rt_idx))
-        offsets.append((hl_idx, sum_idx, rel_pairs))
+                sum_idx = len(texts_to_translate)
+                texts_to_translate.append(sum_src)
+            rel_pairs: list[tuple[int, int]] = []
+            for r_idx, rel in enumerate(item.get("related_articles") or []):
+                rt_idx = len(texts_to_translate)
+                texts_to_translate.append(rel["headline"])
+                rel_pairs.append((r_idx, rt_idx))
+            offsets.append((hl_idx, sum_idx, rel_pairs))
 
-    translated_list, translated_flag = await translate_en_to_zh_free(
-        texts_to_translate,
-        cache=cache,
-        http_client=http_client,
-    )
-
-    final_items: list[dict[str, Any]] = []
-    meta_writes = []
-    for item, (hl_idx, sum_idx, rel_pairs) in zip(selected, offsets, strict=False):
-        title_zh = translated_list[hl_idx] if hl_idx < len(translated_list) else item["headline"]
-        summary_zh = (
-            translated_list[sum_idx]
-            if 0 <= sum_idx < len(translated_list)
-            else ""
+        translated_list, translated_flag = await translate_en_to_zh_free(
+            texts_to_translate,
+            cache=cache,
+            http_client=http_client,
         )
-        rel_items: list[dict[str, str]] = []
-        raw_rels = item.get("related_articles") or []
-        for r_idx, rt_idx in rel_pairs:
-            rel_raw = raw_rels[r_idx]
-            rel_items.append(
-                {
-                    "source": rel_raw["source"],
-                    "title_zh": translated_list[rt_idx] if rt_idx < len(translated_list) else rel_raw["headline"],
-                    "headline_en": rel_raw["headline"],
-                    "url": rel_raw["url"],
-                    "published_at": rel_raw["published_at"],
-                }
+
+        final_items: list[dict[str, Any]] = []
+        meta_writes = []
+        for item, (hl_idx, sum_idx, rel_pairs) in zip(selected, offsets, strict=False):
+            title_zh = translated_list[hl_idx] if hl_idx < len(translated_list) else item["headline"]
+            summary_zh = (
+                translated_list[sum_idx]
+                if 0 <= sum_idx < len(translated_list)
+                else ""
+            )
+            rel_items: list[dict[str, str]] = []
+            raw_rels = item.get("related_articles") or []
+            for r_idx, rt_idx in rel_pairs:
+                rel_raw = raw_rels[r_idx]
+                rel_items.append(
+                    {
+                        "source": rel_raw["source"],
+                        "title_zh": translated_list[rt_idx] if rt_idx < len(translated_list) else rel_raw["headline"],
+                        "headline_en": rel_raw["headline"],
+                        "url": rel_raw["url"],
+                        "published_at": rel_raw["published_at"],
+                    }
+                )
+
+            clean_item = {
+                "id": item["id"],
+                "title_zh": title_zh,
+                "headline_en": item["headline"],
+                "summary_zh": summary_zh,
+                "summary_en": item.get("summary", ""),
+                "category_zh": _infer_category_zh(item["headline"]),
+                "source": item["source"],
+                "sources": item.get("sources") or [item["source"]],
+                "source_count": int(item.get("source_count") or 1),
+                "url": item["url"],
+                "image_proxy_url": f"/api/market/discover/{item['id']}/image",
+                "published_at": item["published_at"],
+                "related_articles": rel_items,
+                "pre_extracted_blocks": item.get("pre_extracted_blocks") or [],
+            }
+            final_items.append(clean_item)
+
+            meta_writes.append(
+                cache.write_envelope(
+                    f"{_IMG_URL_PREFIX}{item['id']}",
+                    payload={"url": item["image_url"], "source": item["source"]},
+                    source="news_discover",
+                    soft_ttl_seconds=86400 * 3,
+                    hard_ttl_seconds=86400 * 7,
+                )
+            )
+            meta_writes.append(
+                cache.write_envelope(
+                    f"{_META_PREFIX}{item['id']}",
+                    payload=clean_item,
+                    source="news_discover",
+                    soft_ttl_seconds=86400 * 3,
+                    hard_ttl_seconds=86400 * 7,
+                )
             )
 
-        clean_item = {
-            "id": item["id"],
-            "title_zh": title_zh,
-            "headline_en": item["headline"],
-            "summary_zh": summary_zh,
-            "summary_en": item.get("summary", ""),
-            "category_zh": _infer_category_zh(item["headline"]),
-            "source": item["source"],
-            "sources": item.get("sources") or [item["source"]],
-            "source_count": int(item.get("source_count") or 1),
-            "url": item["url"],
-            "image_proxy_url": f"/api/market/discover/{item['id']}/image",
-            "published_at": item["published_at"],
-            "related_articles": rel_items,
-            "pre_extracted_blocks": item.get("pre_extracted_blocks") or [],
-        }
-        final_items.append(clean_item)
+        if meta_writes:
+            await asyncio.gather(*meta_writes, return_exceptions=True)
 
-        meta_writes.append(
-            cache.write_envelope(
-                f"{_IMG_URL_PREFIX}{item['id']}",
-                payload={"url": item["image_url"], "source": item["source"]},
-                source="news_discover",
-                soft_ttl_seconds=86400 * 3,
-                hard_ttl_seconds=86400 * 7,
+        if len(final_items) < limit and prev_healthy_items:
+            seen_ids = {str(it.get("id") or "") for it in final_items}
+            seen_urls = {str(it.get("url") or "") for it in final_items}
+            seen_titles = {str(it.get("headline_en") or "").strip().lower() for it in final_items}
+            for old_it in prev_healthy_items:
+                if len(final_items) >= limit:
+                    break
+                oid = str(old_it.get("id") or "")
+                ourl = str(old_it.get("url") or "")
+                ohl = str(old_it.get("headline_en") or "").strip().lower()
+                if (oid and oid in seen_ids) or (ourl and ourl in seen_urls) or (ohl and ohl in seen_titles):
+                    continue
+                final_items.append(old_it)
+                if oid:
+                    seen_ids.add(oid)
+                if ourl:
+                    seen_urls.add(ourl)
+                if ohl:
+                    seen_titles.add(ohl)
+
+        if final_items:
+            # Strip heavy/internal fields from public shelf response to keep homepage JSON slim
+            shelf_items = [
+                {k: v for k, v in it.items() if k not in {"summary_en", "pre_extracted_blocks"}}
+                for it in final_items
+            ]
+            ok_titles = sum(
+                1
+                for it in shelf_items
+                if not it.get("headline_en")
+                or not _needs_retry_zh(str(it.get("title_zh") or ""), str(it.get("headline_en") or ""))
             )
-        )
-        meta_writes.append(
-            cache.write_envelope(
-                f"{_META_PREFIX}{item['id']}",
-                payload=clean_item,
-                source="news_discover",
-                soft_ttl_seconds=86400 * 3,
-                hard_ttl_seconds=86400 * 7,
+            all_titles_ok = ok_titles >= max(1, len(shelf_items) - 1)
+            count_healthy = len(shelf_items) >= min(limit, 18)
+            fresh_healthy = len(selected) >= min(limit, 15)
+            if all_titles_ok and count_healthy and fresh_healthy:
+                cache_soft, cache_hard, cd_soft, cd_hard = 900, 7200, 90, 180
+            elif all_titles_ok and count_healthy:
+                cache_soft, cache_hard, cd_soft, cd_hard = 180, 3600, 20, 60
+            else:
+                cache_soft, cache_hard, cd_soft, cd_hard = 45, 300, 10, 30
+            effective_translated = bool(translated_flag and all_titles_ok)
+            await asyncio.gather(
+                cache.write_envelope(
+                    DISCOVER_CACHE_KEY,
+                    payload={"items": shelf_items, "translated": effective_translated, "requested_limit": limit},
+                    source="news_discover_free",
+                    soft_ttl_seconds=cache_soft,
+                    hard_ttl_seconds=cache_hard,
+                ),
+                cache.write_envelope(
+                    DISCOVER_COOLDOWN_KEY,
+                    payload={"locked": True},
+                    source="news_discover_cooldown",
+                    soft_ttl_seconds=cd_soft,
+                    hard_ttl_seconds=cd_hard,
+                ),
             )
-        )
+            if should_prewarm:
+                schedule_discover_pretranslate([str(it.get("id", "")) for it in shelf_items], cache)
+            return {
+                "status": "ok",
+                "cache_source": "live",
+                "fetched_at": datetime.now(timezone.utc).isoformat(),
+                "translated": effective_translated,
+                "count": len(shelf_items),
+                "items": shelf_items,
+            }
 
-    if meta_writes:
-        await asyncio.gather(*meta_writes, return_exceptions=True)
+        stale_env = await cache.read_envelope(DISCOVER_CACHE_KEY)
+        if stale_env and isinstance(stale_env.get("payload"), dict):
+            items = list(stale_env["payload"].get("items") or [])[:limit]
+            return {
+                "status": "ok",
+                "cache_source": "redis_stale",
+                "fetched_at": stale_env.get("fetched_at"),
+                "translated": bool(stale_env["payload"].get("translated", True)),
+                "count": len(items),
+                "items": items,
+            }
 
-    if final_items:
-        # Strip heavy/internal fields from public shelf response to keep homepage JSON slim
-        shelf_items = [
-            {k: v for k, v in it.items() if k not in {"summary_en", "pre_extracted_blocks"}}
-            for it in final_items
-        ]
-        ok_titles = sum(
-            1
-            for it in shelf_items
-            if not it.get("headline_en")
-            or not _needs_retry_zh(str(it.get("title_zh") or ""), str(it.get("headline_en") or ""))
-        )
-        all_titles_ok = ok_titles >= max(1, len(shelf_items) - 1)
-        effective_translated = bool(translated_flag and all_titles_ok)
-        await asyncio.gather(
-            cache.write_envelope(
-                DISCOVER_CACHE_KEY,
-                payload={"items": shelf_items, "translated": effective_translated, "requested_limit": limit},
-                source="news_discover_free",
-                soft_ttl_seconds=900 if all_titles_ok else 45,
-                hard_ttl_seconds=7200 if all_titles_ok else 300,
-            ),
-            cache.write_envelope(
-                DISCOVER_COOLDOWN_KEY,
-                payload={"locked": True},
-                source="news_discover_cooldown",
-                soft_ttl_seconds=90 if all_titles_ok else 15,
-                hard_ttl_seconds=180 if all_titles_ok else 45,
-            ),
-        )
-        if should_prewarm:
-            schedule_discover_pretranslate([str(it.get("id", "")) for it in shelf_items], cache)
         return {
-            "status": "ok",
-            "cache_source": "live",
+            "status": "empty",
+            "cache_source": "none",
             "fetched_at": datetime.now(timezone.utc).isoformat(),
-            "translated": effective_translated,
-            "count": len(shelf_items),
-            "items": shelf_items,
+            "translated": False,
+            "count": 0,
+            "items": [],
         }
 
-    stale_env = await cache.read_envelope(DISCOVER_CACHE_KEY)
-    if stale_env and isinstance(stale_env.get("payload"), dict):
-        items = list(stale_env["payload"].get("items") or [])[:limit]
-        return {
-            "status": "ok",
-            "cache_source": "redis_stale",
-            "fetched_at": stale_env.get("fetched_at"),
-            "translated": bool(stale_env["payload"].get("translated", True)),
-            "count": len(items),
-            "items": items,
-        }
+    if http_client is not None:
+        return await _fetch_translate_and_store()
 
-    return {
-        "status": "empty",
-        "cache_source": "none",
-        "fetched_at": datetime.now(timezone.utc).isoformat(),
-        "translated": False,
-        "count": 0,
-        "items": [],
-    }
+    loop = asyncio.get_running_loop()
+    task_key = f"live:{limit}"
+    existing = _INFLIGHT_LIST_TASKS.get(task_key)
+    if existing is not None and existing[0] is loop and not existing[1].done():
+        return await asyncio.shield(existing[1])
+
+    task = loop.create_task(_fetch_translate_and_store())
+    _INFLIGHT_LIST_TASKS[task_key] = (loop, task)
+    try:
+        return await asyncio.shield(task)
+    finally:
+        cur = _INFLIGHT_LIST_TASKS.get(task_key)
+        if cur is not None and cur[1] is task:
+            _INFLIGHT_LIST_TASKS.pop(task_key, None)
 
 
 def _clean_paragraph_text(text: str) -> str:
@@ -1720,7 +1842,7 @@ async def _compute_and_cache_article_detail(
     }
 
     if structured_blocks:
-        healthy = _is_article_cache_healthy(result)
+        healthy = _is_article_cache_healthy(result) and result.get("access_status") == "full"
         await cache.write_envelope(
             art_cache_key,
             payload=result,
@@ -1873,6 +1995,7 @@ async def shutdown_discover_tasks() -> None:
     _PREWARM_TASKS.clear()
     _ACTIVE_PREWARM_IDS.clear()
     _INFLIGHT_ARTICLE_TASKS.clear()
+    _INFLIGHT_LIST_TASKS.clear()
 
 
 def fallback_editorial_svg(label: str = "MarketElite") -> bytes:

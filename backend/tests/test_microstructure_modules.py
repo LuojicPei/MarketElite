@@ -70,6 +70,23 @@ def test_moc_proxy_detects_closing_surge_and_half_day() -> None:
     assert bf_res["latest"]["is_half_day"] is True
     assert bf_res["latest"]["tail_window_et"] == "12:45–13:00"
 
+    # Yahoo also appends a zero-volume closing-print bar at 13:00 ET on half-days; it must not zero out tail share
+    bf_with_zero_close = bf_bars + [
+        {
+            "ts": int(datetime(2026, 11, 27, 13, 0, tzinfo=_NY).timestamp()),
+            "o": 594.0,
+            "c": 595.2,
+            "v": 0,
+        }
+    ]
+    bf_zero_res = compute_moc_proxy_from_bars(
+        "SPY", bars + bf_with_zero_close, now_ny=datetime(2026, 11, 28, 12, 0, tzinfo=_NY)
+    )
+    assert bf_zero_res["latest"]["is_half_day"] is True
+    assert bf_zero_res["latest"]["tail_window_et"] == "12:45–13:00"
+    assert bf_zero_res["latest"]["tail_share_pct"] > 5.0
+    assert bf_zero_res["latest"]["close_price"] == 595.2
+
     # Rebalance calendar returns non-negative days_away
     nxt = get_next_rebalance_window(date(2026, 11, 26))
     assert nxt["days_away"] >= 0
@@ -194,6 +211,18 @@ def test_onchain_parsers_and_synthesis() -> None:
     assert bn["funding_rate_pct"] == 0.01
     assert bn["taker_buy_sell_ratio"] == 1.08
     assert bn["top_trader_long_pct"] == 62.0
+
+    # Verify fallback when Binance /premiumIndex returns HTTP 418/error while /fundingRate & /openInterestHist succeed
+    bn_fallback = parse_binance_perp_pulse(
+        None,
+        [{"timestamp": 1795651200000, "sumOpenInterestValue": "5900000000", "sumOpenInterest": "98000"}],
+        [{"timestamp": 1795651200000, "buySellRatio": "1.02"}],
+        [{"longAccount": "0.65"}],
+        [{"fundingTime": 1795651200000, "fundingRate": "0.000063"}],
+    )
+    assert bn_fallback["funding_rate_pct"] == 0.0063
+    assert bn_fallback["open_interest_usd_b"] == 5.9
+    assert len(bn_fallback["series_30d"]) == 1
 
     tone, headline = synthesize_onchain_diagnosis(st, cm, bn)
     assert tone == "bullish"

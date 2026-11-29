@@ -17,6 +17,13 @@ _BINANCE_PREMIUM_URL = "https://fapi.binance.com/fapi/v1/premiumIndex"
 _BINANCE_OI_HIST_URL = "https://fapi.binance.com/futures/data/openInterestHist"
 _BINANCE_TAKER_URL = "https://fapi.binance.com/futures/data/takerlongshortRatio"
 _BINANCE_TOP_LS_URL = "https://fapi.binance.com/futures/data/topLongShortPositionRatio"
+_HTTP_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json,text/plain,*/*",
+}
 
 _ONCHAIN_DISCLOSURE_ZH = (
     "数据与口径说明：全部采用免 Key 公共源直连 —— 全球稳定币市值及 7D/30D 变动源自 "
@@ -180,6 +187,12 @@ def parse_binance_perp_pulse(
 ) -> dict[str, Any]:
     """Parse Binance BTCUSDT perpetual leverage, funding rate, OI & taker buy/sell aggression."""
     funding_raw = _safe_float((premium or {}).get("lastFundingRate"))
+    if funding_raw is None and funding_hist:
+        latest_fr_row = max(
+            funding_hist,
+            key=lambda row: _safe_float(row.get("fundingTime")) or 0.0,
+        )
+        funding_raw = _safe_float(latest_fr_row.get("fundingRate"))
     funding_pct = round(funding_raw * 100.0, 4) if funding_raw is not None else None
     funding_apr_pct = round(funding_raw * 3 * 365 * 100.0, 2) if funding_raw is not None else None
 
@@ -325,7 +338,7 @@ async def fetch_onchain_liquidity_pulse(
 
     async def _fetch() -> dict[str, Any]:
         start_cm = (datetime.now(timezone.utc) - timedelta(days=40)).strftime("%Y-%m-%d")
-        async with httpx.AsyncClient(timeout=14.0, follow_redirects=True) as client:
+        async with httpx.AsyncClient(headers=_HTTP_HEADERS, timeout=14.0, follow_redirects=True) as client:
             async def _get_defillama() -> dict[str, Any] | None:
                 r1, r2 = await asyncio.gather(
                     client.get(_DEFILLAMA_STABLE_URL),
@@ -350,21 +363,40 @@ async def fetch_onchain_liquidity_pulse(
                 return parse_coinmetrics_btc((r.json() or {}).get("data") or [])
 
             async def _get_binance_perp() -> dict[str, Any] | None:
+                # Never let a single endpoint block/418 on premiumIndex discard valid OI/funding history.
                 rp, roi, rtk, rls, rfr = await asyncio.gather(
                     client.get(_BINANCE_PREMIUM_URL, params={"symbol": "BTCUSDT"}),
                     client.get(_BINANCE_OI_HIST_URL, params={"symbol": "BTCUSDT", "period": "1d", "limit": 30}),
                     client.get(_BINANCE_TAKER_URL, params={"symbol": "BTCUSDT", "period": "1d", "limit": 30}),
                     client.get(_BINANCE_TOP_LS_URL, params={"symbol": "BTCUSDT", "period": "1d", "limit": 7}),
                     client.get(_BINANCE_FUNDING_HIST_URL, params={"symbol": "BTCUSDT", "limit": 90}),
+                    return_exceptions=True,
                 )
-                raise_for_provider_response(rp, "binance_premium")
-                return parse_binance_perp_pulse(
-                    rp.json(),
-                    roi.json() if roi.status_code == 200 else [],
-                    rtk.json() if rtk.status_code == 200 else [],
-                    rls.json() if rls.status_code == 200 else [],
-                    rfr.json() if rfr.status_code == 200 else [],
-                )
+
+                def _json_if_ok(resp: Any, expected: type) -> Any:
+                    if isinstance(resp, httpx.Response) and resp.status_code == 200:
+                        try:
+                            data = resp.json()
+                            if isinstance(data, expected):
+                                return data
+                        except ValueError:
+                            return None
+                    return None
+
+                prem_json = _json_if_ok(rp, dict)
+                oi_json = _json_if_ok(roi, list) or []
+                tk_json = _json_if_ok(rtk, list) or []
+                ls_json = _json_if_ok(rls, list) or []
+                fr_json = _json_if_ok(rfr, list) or []
+
+                if not prem_json and not oi_json and not tk_json and not fr_json:
+                    if isinstance(rp, httpx.Response):
+                        raise_for_provider_response(rp, "binance_premium")
+                    if isinstance(rp, Exception):
+                        raise rp
+                    raise RuntimeError("binance_perp_unavailable")
+
+                return parse_binance_perp_pulse(prem_json, oi_json, tk_json, ls_json, fr_json)
 
             dl_res, cm_res, bn_res = await asyncio.gather(
                 _get_defillama(),
@@ -377,6 +409,8 @@ async def fetch_onchain_liquidity_pulse(
         stablecoins = None if isinstance(dl_res, Exception) else dl_res
         btc_chain = None if isinstance(cm_res, Exception) else cm_res
         perp = None if isinstance(bn_res, Exception) else bn_res
+        if perp is not None and perp.get("mark_price") is None and btc_chain:
+            perp["mark_price"] = (btc_chain.get("latest") or {}).get("price_usd")
         if isinstance(dl_res, Exception):
             degraded_sources.append(f"DefiLlama({dl_res})")
         if isinstance(cm_res, Exception):
@@ -418,6 +452,7 @@ async def fetch_onchain_liquidity_pulse(
         soft_ttl_seconds=900,
         hard_ttl_seconds=86400 * 2,
         force_refresh=force_refresh,
+        soft_ttl_resolver=lambda d: 90 if (isinstance(d, dict) and d.get("status") != "ok") else 900,
     )
     payload = dict(res.data or {})
     payload["is_stale"] = res.is_stale

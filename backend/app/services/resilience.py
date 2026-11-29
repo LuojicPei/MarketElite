@@ -247,6 +247,7 @@ class DualTTLCache:
         soft_ttl_seconds: int = 900,
         hard_ttl_seconds: int = 86400,
         force_refresh: bool = False,
+        soft_ttl_resolver: Callable[[Any], int] | None = None,
     ) -> CacheResult[Any]:
         """Return fresh cache, refresh after Soft-TTL, or serve Stale Cache if upstream fails."""
         envelope = await self.read_envelope(cache_key)
@@ -328,11 +329,16 @@ class DualTTLCache:
                 raise
 
             await self._cb.record_success(provider)
+            resolved_soft_ttl = (
+                max(5, int(soft_ttl_resolver(payload)))
+                if soft_ttl_resolver is not None
+                else soft_ttl_seconds
+            )
             written = await self.write_envelope(
                 cache_key,
                 payload=payload,
                 source=provider,
-                soft_ttl_seconds=soft_ttl_seconds,
+                soft_ttl_seconds=resolved_soft_ttl,
                 hard_ttl_seconds=hard_ttl_seconds,
             )
             return CacheResult(

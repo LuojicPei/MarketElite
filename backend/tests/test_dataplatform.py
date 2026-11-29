@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+from typing_extensions import Self
 
 from app.core.config import Settings
 from app.main import create_app
@@ -185,7 +186,7 @@ def test_dataplatform_api_and_admin_guard(monkeypatch) -> None:
             return self
 
     class _FakeSession:
-        async def __aenter__(self) -> _FakeSession:
+        async def __aenter__(self) -> Self:
             return self
 
         async def __aexit__(self, *args: object) -> None:
@@ -287,7 +288,7 @@ def test_public_showcase_readonly_locks_mutations_while_allowing_reads(monkeypat
             return self
 
     class _ReadSession:
-        async def __aenter__(self) -> _ReadSession:
+        async def __aenter__(self) -> Self:
             return self
 
         async def __aexit__(self, *args: object) -> None:
@@ -319,3 +320,50 @@ def test_public_showcase_readonly_locks_mutations_while_allowing_reads(monkeypat
         assert client.post("/api/dataplatform/evals/run", json={}).status_code == 403
         assert client.post("/api/evals/run").status_code == 403
         assert client.post("/api/watchdog/autopilot/run-now").status_code == 403
+
+
+def test_build_valid_gex_snapshot_rejects_empty_or_invalid_chains() -> None:
+    from app.quant.options import OptionContractInput, compute_estimated_gex
+    from app.services.pipeline import _build_valid_gex_snapshot
+
+    empty_gex = compute_estimated_gex("JAGX", 12.21, [])
+    assert empty_gex.contracts_analyzed == 0
+    assert _build_valid_gex_snapshot(empty_gex, {"source": "alpaca_indicative"}) is None
+
+    bad_spot_gex = SimpleNamespace(
+        symbol="SPY",
+        spot_price=0.0,
+        net_gex=0.0,
+        call_wall=None,
+        put_wall=None,
+        zero_gamma=None,
+        put_call_ratio=None,
+        total_call_oi=0,
+        total_put_oi=0,
+        contracts_analyzed=50,
+        assumption_label="test",
+        strike_profile=[],
+    )
+    assert _build_valid_gex_snapshot(bad_spot_gex, {"source": "alpaca_indicative"}) is None
+
+    valid_gex = compute_estimated_gex(
+        "SPY",
+        600.0,
+        [
+            OptionContractInput(
+                contract_symbol="SPY261218C00600000",
+                option_type="call",
+                strike=600.0,
+                expiration_date="2026-12-18",
+                open_interest=1000,
+                gamma=0.02,
+                delta=0.5,
+                iv=0.2,
+                volume=100,
+            )
+        ],
+    )
+    snap = _build_valid_gex_snapshot(valid_gex, {"source": "alpaca_indicative", "is_stale": False})
+    assert snap is not None
+    assert snap.symbol == "SPY"
+    assert snap.contracts_analyzed == 1

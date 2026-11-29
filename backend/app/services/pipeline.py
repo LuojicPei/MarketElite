@@ -286,6 +286,31 @@ async def sync_equities_and_breadth(
     return {"status": "ok", "symbols_updated": updated, "is_stale": res.get("is_stale", False)}
 
 
+def _build_valid_gex_snapshot(
+    gex: Any,
+    chain: dict[str, Any],
+) -> OptionsGexSnapshot | None:
+    """Construct an OptionsGexSnapshot row only when spot price and contracts are valid."""
+    if float(gex.spot_price or 0.0) <= 0 or int(gex.contracts_analyzed or 0) <= 0:
+        return None
+    return OptionsGexSnapshot(
+        symbol=gex.symbol,
+        spot_price=gex.spot_price,
+        net_gex=gex.net_gex,
+        call_wall=gex.call_wall,
+        put_wall=gex.put_wall,
+        zero_gamma=gex.zero_gamma,
+        put_call_ratio=gex.put_call_ratio,
+        total_call_oi=gex.total_call_oi,
+        total_put_oi=gex.total_put_oi,
+        contracts_analyzed=gex.contracts_analyzed,
+        assumption_label=gex.assumption_label,
+        strike_profile_json=gex.strike_profile,
+        source=str(chain.get("source", "alpaca_indicative")),
+        is_stale=bool(chain.get("is_stale", False)),
+    )
+
+
 async def sync_options_gex(
     session_factory: async_sessionmaker[AsyncSession],
     redis_client: aioredis.Redis | None,
@@ -307,22 +332,10 @@ async def sync_options_gex(
                 gex = compute_estimated_gex(
                     sym, float(chain["spot_price"]), chain["contracts"]
                 )
-                row = OptionsGexSnapshot(
-                    symbol=gex.symbol,
-                    spot_price=gex.spot_price,
-                    net_gex=gex.net_gex,
-                    call_wall=gex.call_wall,
-                    put_wall=gex.put_wall,
-                    zero_gamma=gex.zero_gamma,
-                    put_call_ratio=gex.put_call_ratio,
-                    total_call_oi=gex.total_call_oi,
-                    total_put_oi=gex.total_put_oi,
-                    contracts_analyzed=gex.contracts_analyzed,
-                    assumption_label=gex.assumption_label,
-                    strike_profile_json=gex.strike_profile,
-                    source=str(chain.get("source", "alpaca_indicative")),
-                    is_stale=bool(chain.get("is_stale", False)),
-                )
+                row = _build_valid_gex_snapshot(gex, chain)
+                if row is None:
+                    errors.append(f"{sym}: empty or invalid options snapshot")
+                    continue
                 session.add(row)
                 snapshots_saved[sym] = {
                     "net_gex": gex.net_gex,
@@ -639,7 +652,11 @@ async def build_and_persist_overview(
         for g_sym in ("SPY", "QQQ"):
             stmt = (
                 select(OptionsGexSnapshot)
-                .where(OptionsGexSnapshot.symbol == g_sym)
+                .where(
+                    OptionsGexSnapshot.symbol == g_sym,
+                    OptionsGexSnapshot.spot_price > 0,
+                    OptionsGexSnapshot.contracts_analyzed > 0,
+                )
                 .order_by(desc(OptionsGexSnapshot.snapshot_time))
                 .limit(1)
             )
@@ -1042,27 +1059,14 @@ async def ensure_asset_persisted(
                 alpaca = AlpacaClient(settings, cache=cache)
                 chain = await alpaca.get_options_chain_inputs(sym, force_refresh=force_refresh)
                 gex = compute_estimated_gex(sym, float(chain["spot_price"]), chain["contracts"])
-                async with session_factory() as session:
-                    session.add(
-                        OptionsGexSnapshot(
-                            symbol=gex.symbol,
-                            spot_price=gex.spot_price,
-                            net_gex=gex.net_gex,
-                            call_wall=gex.call_wall,
-                            put_wall=gex.put_wall,
-                            zero_gamma=gex.zero_gamma,
-                            put_call_ratio=gex.put_call_ratio,
-                            total_call_oi=gex.total_call_oi,
-                            total_put_oi=gex.total_put_oi,
-                            contracts_analyzed=gex.contracts_analyzed,
-                            assumption_label=gex.assumption_label,
-                            strike_profile_json=gex.strike_profile,
-                            source=str(chain.get("source", "alpaca_indicative")),
-                            is_stale=bool(chain.get("is_stale", False)),
-                        )
-                    )
-                    await session.commit()
-                gex_status = "fetched"
+                row = _build_valid_gex_snapshot(gex, chain)
+                if row is None:
+                    gex_status = "no_options"
+                else:
+                    async with session_factory() as session:
+                        session.add(row)
+                        await session.commit()
+                    gex_status = "fetched"
             except ProviderUnconfiguredError:
                 gex_status = "unconfigured"
             except (ProviderError, httpx.HTTPError, ValueError) as exc:

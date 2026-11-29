@@ -242,43 +242,47 @@ def compute_moc_proxy_from_bars(
     sorted_days = sorted(by_day.keys())
     for day_key in sorted_days:
         day_bars = sorted(by_day[day_key], key=lambda b: b["ts"])
-        if len(day_bars) < 8:
-            # Skip incomplete early-morning session if still mid-day
+        vol_bars = [b for b in day_bars if b["v"] > 0]
+        if len(vol_bars) < 8:
+            # Skip incomplete early-morning session or empty closing-print artifacts
             if day_key == ref_now.strftime("%Y-%m-%d") and ref_now.hour * 60 + ref_now.minute < 15 * 60 + 45:
                 intraday_status = "mid_session_waiting"
                 intraday_status_zh = "美股盘中进行中 · 将于 15:45 ET 开启今日尾盘采样，先展示近10个已收盘交易日"
             continue
 
-        last_bar = day_bars[-1]
+        tail_bar = vol_bars[-1]
+        close_bar = day_bars[-1]
         is_today = day_key == ref_now.strftime("%Y-%m-%d")
         # Regular full day closing bar starts at 15:45 ET (945); Black Friday half-day ends 12:45 ET (765)
-        if is_today and last_bar["hhmm"] < 12 * 60 + 45:
+        if is_today and tail_bar["hhmm"] < 12 * 60 + 45:
             intraday_status = "mid_session_waiting"
             intraday_status_zh = "美股盘中进行中 · 将于 15:45 ET 开启今日尾盘采样，先展示近10个已收盘交易日"
             continue
 
         # Exclude incomplete current afternoon if market is between 13:15 and 15:45 on a non-half-day
-        if is_today and 13 * 60 + 15 <= last_bar["hhmm"] < 15 * 60 + 45 and ref_now.hour * 60 + ref_now.minute < 16 * 60:
+        if is_today and 13 * 60 + 15 <= tail_bar["hhmm"] < 15 * 60 + 45 and ref_now.hour * 60 + ref_now.minute < 16 * 60:
             intraday_status = "mid_session_waiting"
             intraday_status_zh = "美股盘中进行中 · 将于 15:45 ET 开启今日尾盘采样，先展示近10个已收盘交易日"
             continue
 
-        total_vol = sum(b["v"] for b in day_bars)
+        total_vol = sum(b["v"] for b in vol_bars)
         if total_vol <= 0:
             continue
 
-        tail_vol = last_bar["v"]
-        prev_ref = day_bars[-2]["c"] if len(day_bars) >= 2 else last_bar["o"]
-        tail_ret_pct = ((last_bar["c"] - prev_ref) / prev_ref) * 100.0 if prev_ref > 0 else 0.0
+        # Yahoo emits a zero-volume closing-print bar at 13:00/16:00 on early-close/close; use final active 15m volume
+        tail_vol = tail_bar["v"]
+        prev_ref = vol_bars[-2]["c"] if len(vol_bars) >= 2 else tail_bar["o"]
+        tail_ret_pct = ((close_bar["c"] - prev_ref) / prev_ref) * 100.0 if prev_ref > 0 else 0.0
         tail_share_pct = (tail_vol / total_vol) * 100.0
+        end_min = tail_bar["hhmm"] + 15
 
         day_sessions.append(
             {
                 "date": day_key,
                 "label": day_key[5:],
-                "tail_window_et": f"{last_bar['time_et']}–{'13:00' if last_bar['hhmm'] == 765 else '16:00'}",
-                "is_half_day": last_bar["hhmm"] == 765,
-                "close_price": round(last_bar["c"], 2),
+                "tail_window_et": f"{tail_bar['time_et']}–{end_min // 60:02d}:{end_min % 60:02d}",
+                "is_half_day": tail_bar["hhmm"] <= 765,
+                "close_price": round(close_bar["c"], 2),
                 "total_volume": int(round(total_vol)),
                 "tail_volume": int(round(tail_vol)),
                 "tail_share_pct": round(tail_share_pct, 2),

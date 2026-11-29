@@ -11,7 +11,9 @@ from app.core.config import Settings
 from app.quant.options import OptionContractInput
 from app.services.resilience import (
     DualTTLCache,
+    ProviderError,
     ProviderUnconfiguredError,
+    TransientProviderError,
     raise_for_provider_response,
 )
 
@@ -199,89 +201,131 @@ class AlpacaClient:
         max_exp = today + timedelta(days=45)
 
         async def _execute(client: httpx.AsyncClient) -> dict[str, Any]:
-            # 1. Trading API /v2/options/contracts -> OCC open_interest + strike + type
-            contracts_by_occ: dict[str, dict[str, Any]] = {}
-            next_token: str | None = None
-            pages = 0
-            while pages < 6:
-                params: dict[str, Any] = {
-                    "underlying_symbols": sym,
-                    "status": "active",
-                    "expiration_date_gte": today.isoformat(),
-                    "expiration_date_lte": max_exp.isoformat(),
-                    "limit": 1000,
-                }
-                if next_token:
-                    params["page_token"] = next_token
-                c_resp = await client.get(
-                    f"{self.trading_base}/v2/options/contracts",
-                    headers=headers,
-                    params=params,
-                    timeout=20.0,
-                )
-                raise_for_provider_response(c_resp, "alpaca_contracts")
-                c_body = c_resp.json()
-                for c in c_body.get("option_contracts", []):
-                    occ = c.get("symbol")
-                    if occ:
-                        contracts_by_occ[occ] = c
-                next_token = c_body.get("next_page_token")
-                pages += 1
-                if not next_token:
-                    break
+            async def _fetch_contracts() -> dict[str, dict[str, Any]]:
+                contracts_by_occ: dict[str, dict[str, Any]] = {}
+                next_token: str | None = None
+                pages = 0
+                while pages < 6:
+                    params: dict[str, Any] = {
+                        "underlying_symbols": sym,
+                        "status": "active",
+                        "expiration_date_gte": today.isoformat(),
+                        "expiration_date_lte": max_exp.isoformat(),
+                        "limit": 1000,
+                    }
+                    if next_token:
+                        params["page_token"] = next_token
+                    try:
+                        c_resp = await client.get(
+                            f"{self.trading_base}/v2/options/contracts",
+                            headers=headers,
+                            params=params,
+                            timeout=18.0,
+                        )
+                        raise_for_provider_response(c_resp, "alpaca_contracts")
+                    except (ProviderError, httpx.TimeoutException, httpx.TransportError):
+                        if contracts_by_occ:
+                            break
+                        raise
+                    c_body = c_resp.json()
+                    for c in c_body.get("option_contracts", []):
+                        occ = c.get("symbol")
+                        if occ:
+                            contracts_by_occ[occ] = c
+                    next_token = c_body.get("next_page_token")
+                    pages += 1
+                    if not next_token:
+                        break
+                return contracts_by_occ
 
-            # 2. Data API /v1beta1/options/snapshots/{symbol}?feed=indicative -> Greeks, IV, Volume & Quotes
-            snapshots: dict[str, dict[str, Any]] = {}
-            snap_token: str | None = None
-            snap_pages = 0
-            while snap_pages < 6:
-                s_params: dict[str, Any] = {
-                    "feed": "indicative",
-                    "expiration_date_gte": today.isoformat(),
-                    "expiration_date_lte": max_exp.isoformat(),
-                    "limit": 1000,
-                }
-                if snap_token:
-                    s_params["page_token"] = snap_token
-                s_resp = await client.get(
-                    f"{self.DATA_BASE}/v1beta1/options/snapshots/{sym}",
-                    headers=headers,
-                    params=s_params,
-                    timeout=20.0,
-                )
-                raise_for_provider_response(s_resp, "alpaca_options_snap")
-                s_body = s_resp.json()
-                snapshots.update(s_body.get("snapshots", {}))
-                snap_token = s_body.get("next_page_token")
-                snap_pages += 1
-                if not snap_token:
-                    break
+            async def _fetch_snapshots() -> dict[str, dict[str, Any]]:
+                snapshots: dict[str, dict[str, Any]] = {}
+                snap_token: str | None = None
+                snap_pages = 0
+                # Use moderate page size so Alpaca's gRPC Greeks engine avoids 400 DeadlineExceeded
+                page_limit = 350
+                while snap_pages < 10:
+                    s_params: dict[str, Any] = {
+                        "feed": "indicative",
+                        "expiration_date_gte": today.isoformat(),
+                        "expiration_date_lte": max_exp.isoformat(),
+                        "limit": page_limit,
+                    }
+                    if snap_token:
+                        s_params["page_token"] = snap_token
+                    try:
+                        s_resp = await client.get(
+                            f"{self.DATA_BASE}/v1beta1/options/snapshots/{sym}",
+                            headers=headers,
+                            params=s_params,
+                            timeout=15.0,
+                        )
+                        if s_resp.status_code == 400 and "DeadlineExceeded" in (s_resp.text or ""):
+                            raise httpx.ReadTimeout("alpaca_options_snap DeadlineExceeded", request=s_resp.request)
+                        raise_for_provider_response(s_resp, "alpaca_options_snap")
+                    except (httpx.TimeoutException, httpx.TransportError, TransientProviderError):
+                        if page_limit > 150:
+                            page_limit = 150
+                            s_params["limit"] = page_limit
+                            await asyncio.sleep(0.2)
+                            try:
+                                s_resp = await client.get(
+                                    f"{self.DATA_BASE}/v1beta1/options/snapshots/{sym}",
+                                    headers=headers,
+                                    params=s_params,
+                                    timeout=15.0,
+                                )
+                                if s_resp.status_code == 400 and "DeadlineExceeded" in (s_resp.text or ""):
+                                    raise httpx.ReadTimeout("alpaca_options_snap DeadlineExceeded", request=s_resp.request)
+                                raise_for_provider_response(s_resp, "alpaca_options_snap")
+                            except (httpx.TimeoutException, httpx.TransportError, ProviderError):
+                                if snapshots:
+                                    break
+                                raise
+                        elif snapshots:
+                            break
+                        else:
+                            raise
+                    s_body = s_resp.json()
+                    snapshots.update(s_body.get("snapshots", {}))
+                    snap_token = s_body.get("next_page_token")
+                    snap_pages += 1
+                    if not snap_token:
+                        break
+                return snapshots
 
-            # 3. Underlying spot price (delayed latest trade/bar snapshot)
-            spot_price = 0.0
-            snap_resp = await client.get(
-                f"{self.DATA_BASE}/v2/stocks/{sym}/snapshot",
-                headers=headers,
-                params={"feed": "iex"},
-                timeout=15.0,
-            )
-            if snap_resp.status_code == 200:
-                s_data = snap_resp.json() or {}
-                spot_price = float(
-                    (s_data.get("latestTrade") or {}).get("p")
-                    or (s_data.get("dailyBar") or {}).get("c")
-                    or (s_data.get("prevDailyBar") or {}).get("c")
-                    or 0.0
-                )
-            if spot_price <= 0.0:
-                spot_resp = await client.get(
-                    f"{self.DATA_BASE}/v2/stocks/{sym}/bars/latest",
+            async def _fetch_spot() -> float:
+                spot_price = 0.0
+                snap_resp = await client.get(
+                    f"{self.DATA_BASE}/v2/stocks/{sym}/snapshot",
                     headers=headers,
                     params={"feed": "iex"},
-                    timeout=15.0,
+                    timeout=12.0,
                 )
-                raise_for_provider_response(spot_resp, "alpaca")
-                spot_price = float(spot_resp.json().get("bar", {}).get("c", 0.0))
+                if snap_resp.status_code == 200:
+                    s_data = snap_resp.json() or {}
+                    spot_price = float(
+                        (s_data.get("latestTrade") or {}).get("p")
+                        or (s_data.get("dailyBar") or {}).get("c")
+                        or (s_data.get("prevDailyBar") or {}).get("c")
+                        or 0.0
+                    )
+                if spot_price <= 0.0:
+                    spot_resp = await client.get(
+                        f"{self.DATA_BASE}/v2/stocks/{sym}/bars/latest",
+                        headers=headers,
+                        params={"feed": "iex"},
+                        timeout=12.0,
+                    )
+                    raise_for_provider_response(spot_resp, "alpaca")
+                    spot_price = float(spot_resp.json().get("bar", {}).get("c", 0.0))
+                return spot_price
+
+            contracts_by_occ, snapshots, spot_price = await asyncio.gather(
+                _fetch_contracts(),
+                _fetch_snapshots(),
+                _fetch_spot(),
+            )
 
             joined: list[dict[str, Any]] = []
             for occ, meta in contracts_by_occ.items():

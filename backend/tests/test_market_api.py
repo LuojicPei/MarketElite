@@ -25,6 +25,7 @@ from app.services.news_discover import (
     fetch_discover_candidates,
     get_discover_article_detail,
     get_discover_article_image,
+    get_or_refresh_discover_news,
     is_editorial_photo_url,
     make_article_id,
     pretranslate_discover_articles,
@@ -618,6 +619,151 @@ async def test_pretranslate_discover_articles_populates_cache_and_coalesces() ->
         warmed = await pretranslate_discover_articles([art_id], cache, http_client=client)
         assert warmed == 1
         assert translate_calls == 1  # Already warm in Redis cache!
+
+
+async def test_discover_excludes_marketwatch_401_and_unverified_fallbacks() -> None:
+    mw_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+      <channel>
+        <item>
+          <title>I hate that Jensen Huang is back at Nvidia on AI wave</title>
+          <link>https://www.marketwatch.com/story/jensen-huang-nvidia-123</link>
+          <pubDate>Sat, 28 Nov 2026 15:00:00 GMT</pubDate>
+          <description>Doing nothing is often the work of gods.</description>
+          <media:content url="https://images.mktw.net/im-999/social" />
+        </item>
+      </channel>
+    </rss>"""
+    yf_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>Nvidia infrastructure demand extends into 2027</title>
+          <link>https://www.fool.com/investing/2026/11/28/nvda-infra.html</link>
+          <pubDate>Sat, 28 Nov 2026 15:10:00 GMT</pubDate>
+          <description>Full analysis of data center chips.</description>
+        </item>
+        <item>
+          <title>Unreachable story whose page returns 401</title>
+          <link>https://www.cnbc.com/2026/11/28/blocked-story.html</link>
+          <pubDate>Sat, 28 Nov 2026 15:05:00 GMT</pubDate>
+          <description>Blocked page teaser.</description>
+        </item>
+      </channel>
+    </rss>"""
+    fool_html = """<html><head>
+      <meta property="og:image" content="https://g.foolcdn.com/image/nvda.jpg" />
+    </head><body><div class="article-body">
+      <p>Nvidia reported strong enterprise infrastructure demand across hyperscale buyers globally.</p>
+      <p>Semiconductor equipment makers raised capital spending guidance for the coming fiscal year.</p>
+      <p>Analysts expect data center networking revenues to remain resilient through 2027.</p>
+    </div></body></html>"""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if "mw_topstories" in u:
+            return httpx.Response(200, text=mw_rss, headers={"content-type": "application/xml"})
+        if "feeds.finance.yahoo.com" in u:
+            return httpx.Response(200, text=yf_rss, headers={"content-type": "application/xml"})
+        if "fool.com/investing" in u:
+            return httpx.Response(200, text=fool_html, headers={"content-type": "text/html"})
+        if "g.foolcdn.com" in u or "images.mktw.net" in u:
+            return httpx.Response(200, content=b"img" * 400, headers={"content-type": "image/jpeg"})
+        if "cnbc.com/2026/11/28/blocked-story.html" in u:
+            return httpx.Response(401, text="Forbidden")
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        items = await fetch_discover_candidates(
+            Settings(_env_file=None),
+            http_client=client,
+            verify_images=True,
+            verify_full_text=True,
+        )
+    assert len(items) == 1
+    assert items[0]["source"] == "Motley Fool"
+    assert items[0]["image_url"] == "https://g.foolcdn.com/image/nvda.jpg"
+    assert len(items[0]["pre_extracted_blocks"]) == 3
+    assert "MarketWatch" in items[0]["sources"] or all("marketwatch.com" not in it["url"] for it in items)
+
+
+async def test_discover_refresh_merges_healthy_cache_on_partial_fetch() -> None:
+    fake_redis = InMemoryFakeRedis()
+    cache = DualTTLCache(fake_redis)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    healthy_prev = [
+        {
+            "id": f"disc_prev_{i}",
+            "title_zh": f"第 {i} 条历史要闻",
+            "headline_en": f"Previous headline {i}",
+            "summary_zh": "摘要",
+            "category_zh": "美股大盘",
+            "source": "CNBC",
+            "sources": ["CNBC"],
+            "source_count": 1,
+            "url": f"https://www.cnbc.com/2026/11/28/prev-{i}.html",
+            "image_proxy_url": f"/api/market/discover/disc_prev_{i}/image",
+            "published_at": now_iso,
+            "related_articles": [],
+        }
+        for i in range(18)
+    ]
+    await cache.write_envelope(
+        DISCOVER_CACHE_KEY,
+        payload={"items": healthy_prev, "translated": True, "requested_limit": 21},
+        source="news_discover_free",
+        soft_ttl_seconds=900,
+        hard_ttl_seconds=7200,
+    )
+
+    yf_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Fresh Nvidia rally lifts semiconductor stocks sharply</title>
+        <link>https://www.fool.com/investing/2026/11/28/fresh-nvda.html</link>
+        <pubDate>Sat, 28 Nov 2026 15:30:00 GMT</pubDate>
+        <description>Fresh summary.</description>
+      </item>
+    </channel></rss>"""
+    fool_html = """<html><head>
+      <meta property="og:image" content="https://g.foolcdn.com/image/fresh.jpg" />
+    </head><body><div class="article-body">
+      <p>Fresh Nvidia infrastructure demand lifts semiconductor indices higher across Wall Street.</p>
+      <p>Hyperscale buyers continue ordering AI accelerator clusters into the next year.</p>
+      <p>Treasury yields remained calm following the afternoon bond auction results.</p>
+    </div></body></html>"""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if "feeds.finance.yahoo.com" in u:
+            return httpx.Response(200, text=yf_rss, headers={"content-type": "application/xml"})
+        if "fool.com/investing" in u:
+            return httpx.Response(200, text=fool_html, headers={"content-type": "text/html"})
+        if "g.foolcdn.com" in u:
+            return httpx.Response(200, content=b"img" * 400, headers={"content-type": "image/jpeg"})
+        if "clients5.google.com/translate_a/t" in u:
+            qs = (
+                parse_qs(req.content.decode("utf-8")).get("q", [])
+                if req.method == "POST" and req.content
+                else req.url.params.get_list("q")
+            )
+            return httpx.Response(200, json=[f"中文标题与摘要 {idx}" for idx in range(len(qs))])
+        return httpx.Response(503)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        res = await get_or_refresh_discover_news(
+            cache,
+            Settings(_env_file=None),
+            limit=21,
+            force_refresh=True,
+            bypass_cooldown=True,
+            pretranslate_bg=False,
+            http_client=client,
+        )
+    assert res["status"] == "ok"
+    assert res["count"] == 19
+    assert "fool.com" in res["items"][0]["url"]
 
 
 async def test_fed_fomc_and_fred_ppi_calendar_parsers() -> None:
