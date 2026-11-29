@@ -2,9 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --font-inter: "Inter Variable", system-ui, sans-serif;
+  --font-instrument-serif: "Instrument Serif", Georgia, serif;
+  --font-jetbrains-mono: "JetBrains Mono Variable", monospace;
+}
+
 @layer base {
   html {
     color-scheme: light;
+  }
+
+  /* Match Edge 90% density natively on high-DPI laptops (e.g. 2880x1800 @ 200% = 1440px CSS)
+     while leaving 1920px / 2560x1440 monitors untouched at 100%. */
+  @media (min-width: 1280px) and (max-width: 1759px) {
+    html {
+      font-size: 90%;
+    }
   }
 
   html.dark {
@@ -261,20 +275,18 @@ html.dark .macro-tape-rail {
 /* Borderless Continuously Floating Velvet Shells: Day Pure White / Warm Cream / Obsidian Depth (0% Border, 60% Float Shadow, -3px Hover Lift) */
 .velvet-black-block {
   position: relative;
+  contain: style;
   background: linear-gradient(160deg, #ffffff 0%, #fafbfd 100%);
   border: none;
   box-shadow:
     0 10px 24px -10px rgba(15, 23, 42, 0.11),
     0 2px 6px -2px rgba(15, 23, 42, 0.05);
-  transition:
-    transform 0.26s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    background 0.22s ease;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .velvet-black-block:hover {
   background: #ffffff;
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 19px 38px -12px rgba(15, 23, 42, 0.16),
     0 6px 13px -4px rgba(15, 23, 42, 0.07);
@@ -291,7 +303,7 @@ html[data-theme="cream"] .velvet-black-block {
 
 html[data-theme="cream"] .velvet-black-block:hover {
   background: #f8f3e8;
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 19px 38px -12px rgba(28, 25, 23, 0.16),
     0 6px 13px -4px rgba(28, 25, 23, 0.07);
@@ -307,7 +319,7 @@ html.dark .velvet-black-block {
 
 html.dark .velvet-black-block:hover {
   background: linear-gradient(158deg, #191b24 0%, #101218 100%);
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 22px 45px -12px rgba(0, 0, 0, 0.98),
     0 8px 16px -4px rgba(0, 0, 0, 0.75);
@@ -315,20 +327,18 @@ html.dark .velvet-black-block:hover {
 
 .velvet-white-block {
   position: relative;
+  contain: style;
   background: linear-gradient(160deg, #ffffff 0%, #fafbfd 100%);
   border: none;
   box-shadow:
     0 10px 24px -10px rgba(15, 23, 42, 0.11),
     0 2px 6px -2px rgba(15, 23, 42, 0.05);
-  transition:
-    transform 0.26s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.3s cubic-bezier(0.16, 1, 0.3, 1),
-    background 0.22s ease;
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .velvet-white-block:hover {
   background: #ffffff;
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 19px 38px -12px rgba(15, 23, 42, 0.16),
     0 6px 13px -4px rgba(15, 23, 42, 0.07);
@@ -344,7 +354,7 @@ html[data-theme="cream"] .velvet-white-block {
 
 html[data-theme="cream"] .velvet-white-block:hover {
   background: #fefcf7;
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 19px 38px -12px rgba(28, 25, 23, 0.16),
     0 6px 13px -4px rgba(28, 25, 23, 0.07);
@@ -361,7 +371,7 @@ html.dark .velvet-white-block {
 
 html.dark .velvet-white-block:hover {
   background: linear-gradient(158deg, #1d1f29 0%, #12141b 100%);
-  transform: translateY(-3px);
+  transform: translate3d(0, -3px, 0);
   box-shadow:
     0 22px 45px -12px rgba(0, 0, 0, 0.98),
     0 8px 16px -4px rgba(0, 0, 0, 0.75);
@@ -378,10 +388,8 @@ html.dark .velvet-white-block:hover {
   border: none !important;
   outline: none !important;
   transition:
-    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-    background 0.22s ease,
-    opacity 0.2s ease;
+    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 0.18s ease;
 }
 
 .aurora-deck-idle {

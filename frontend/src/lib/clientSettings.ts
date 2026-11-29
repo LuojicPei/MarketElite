@@ -131,6 +131,8 @@ export interface MarketEliteClientSettings {
 }
 
 const STORAGE_KEY = "marketelite_client_settings_v1";
+const WORKSPACE_STORAGE_KEY = "marketelite_workspace_id_v1";
+const WORKSPACE_COOKIE_NAME = "marketelite_ws";
 export const SETTINGS_UPDATED_EVENT = "marketelite:settings-updated";
 
 const LEGACY_RETIRED_DEFAULT_MODELS = new Set([
@@ -158,17 +160,68 @@ const VALID_BROKERS = new Set<BrokerProviderId>([
   "alpaca",
 ]);
 
+function sanitizeWorkspaceId(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.trim().slice(0, 48);
+  return /^[A-Za-z0-9_-]{1,48}$/.test(cleaned) ? cleaned : "";
+}
+
+function readWorkspaceCookie(): string {
+  if (typeof document === "undefined") return "";
+  try {
+    const prefix = `${WORKSPACE_COOKIE_NAME}=`;
+    for (const part of document.cookie.split(";")) {
+      const trimmed = part.trim();
+      if (trimmed.startsWith(prefix)) {
+        return sanitizeWorkspaceId(decodeURIComponent(trimmed.slice(prefix.length)));
+      }
+    }
+  } catch {
+    // Ignore cookie read restrictions
+  }
+  return "";
+}
+
+function persistWorkspaceId(wsId: string): void {
+  const clean = sanitizeWorkspaceId(wsId);
+  if (!clean || typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, clean);
+  } catch {
+    // Ignore storage quota exceptions
+  }
+  try {
+    const secure = window.location?.protocol === "https:" ? "; Secure" : "";
+    document.cookie = `${WORKSPACE_COOKIE_NAME}=${encodeURIComponent(clean)}; Max-Age=31536000; Path=/; SameSite=Lax${secure}`;
+  } catch {
+    // Ignore cookie restrictions
+  }
+}
+
 function defaultWorkspaceIdForHost(): string {
   if (typeof window === "undefined") return "default";
   const host = (window.location.hostname || "").toLowerCase();
   if (!host || host === "localhost" || host === "127.0.0.1") {
     return "default";
   }
+  try {
+    const stored = sanitizeWorkspaceId(window.localStorage.getItem(WORKSPACE_STORAGE_KEY));
+    if (stored) return stored;
+  } catch {
+    // Ignore localStorage failures
+  }
+  const fromCookie = readWorkspaceCookie();
+  if (fromCookie) {
+    persistWorkspaceId(fromCookie);
+    return fromCookie;
+  }
   const rnd =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID().replace(/-/g, "").slice(0, 12)
       : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  return `ws-${rnd}`;
+  const generated = `ws-${rnd}`;
+  persistWorkspaceId(generated);
+  return generated;
 }
 
 export function getDefaultClientSettings(): MarketEliteClientSettings {
@@ -200,7 +253,15 @@ export function loadClientSettings(): MarketEliteClientSettings {
   }
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return defaults;
+    if (!raw) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(defaults));
+      } catch {
+        // Ignore storage quota exceptions
+      }
+      persistWorkspaceId(defaults.workspaceId);
+      return defaults;
+    }
     const parsed = JSON.parse(raw) as Partial<MarketEliteClientSettings>;
     const providerValid = LLM_PROVIDER_PRESETS.some((p) => p.id === parsed.provider);
     const provider: LlmProviderId = providerValid
@@ -229,11 +290,10 @@ export function loadClientSettings(): MarketEliteClientSettings {
       parsed.binanceEnv === "us" || parsed.binanceEnv === "testnet"
         ? parsed.binanceEnv
         : "global";
-    const workspaceId =
-      typeof parsed.workspaceId === "string" && parsed.workspaceId.trim()
-        ? parsed.workspaceId.trim().slice(0, 48)
-        : defaults.workspaceId;
-    return {
+    const parsedWs = sanitizeWorkspaceId(parsed.workspaceId);
+    const workspaceId = parsedWs || defaults.workspaceId;
+    persistWorkspaceId(workspaceId);
+    const hydrated: MarketEliteClientSettings = {
       provider,
       apiKey: savedKey,
       baseUrl:
@@ -260,6 +320,14 @@ export function loadClientSettings(): MarketEliteClientSettings {
       binanceApiSecret:
         typeof parsed.binanceApiSecret === "string" ? parsed.binanceApiSecret : "",
     };
+    if (!parsedWs) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(hydrated));
+      } catch {
+        // Ignore storage quota exceptions
+      }
+    }
+    return hydrated;
   } catch {
     return defaults;
   }
@@ -273,7 +341,7 @@ export function saveClientSettings(next: MarketEliteClientSettings): MarketElite
     proModel: next.proModel.trim() || getPresetById(next.provider).defaultProModel,
     fastModel: next.fastModel.trim() || getPresetById(next.provider).defaultFastModel,
     newsDefaultBilingual: Boolean(next.newsDefaultBilingual),
-    workspaceId: (next.workspaceId || defaultWorkspaceIdForHost()).trim().slice(0, 48) || "default",
+    workspaceId: sanitizeWorkspaceId(next.workspaceId) || defaultWorkspaceIdForHost(),
     brokerProvider: next.brokerProvider || "sandbox",
     trading212Env: next.trading212Env === "demo" ? "demo" : "live",
     trading212ApiKey: (next.trading212ApiKey || "").trim(),
@@ -285,6 +353,7 @@ export function saveClientSettings(next: MarketEliteClientSettings): MarketElite
     binanceApiKey: (next.binanceApiKey || "").trim(),
     binanceApiSecret: (next.binanceApiSecret || "").trim(),
   };
+  persistWorkspaceId(cleaned.workspaceId);
   if (typeof window !== "undefined") {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));

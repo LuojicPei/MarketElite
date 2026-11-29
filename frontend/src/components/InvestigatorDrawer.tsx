@@ -42,6 +42,7 @@ import {
   streamInvestigate,
 } from "@/lib/api";
 import { SETTINGS_UPDATED_EVENT } from "@/lib/clientSettings";
+import { notifyDataSynced, useAutoRefresh } from "@/hooks/useAutoRefresh";
 import { INVESTIGATOR_SHOWCASE_SAMPLE } from "@/lib/showcaseSamples";
 import RiskCriticPanel from "@/components/RiskCriticPanel";
 import DebateArenaPanel from "@/components/DebateArenaPanel";
@@ -480,6 +481,20 @@ export default function InvestigatorDrawer({
     window.addEventListener(SETTINGS_UPDATED_EVENT, syncStatus);
     return () => window.removeEventListener(SETTINGS_UPDATED_EVENT, syncStatus);
   }, [open, mode, refreshThreads]);
+
+  const refreshCopilotSilently = useCallback(async () => {
+    const statusRes = await fetchAgentStatus().catch(() => null);
+    if (statusRes) setAgentStatus(statusRes);
+    if (mode === "split") {
+      await refreshThreads();
+    }
+    notifyDataSynced("copilot-poll");
+  }, [mode, refreshThreads]);
+
+  useAutoRefresh(refreshCopilotSilently, 60_000, {
+    enabled: (open || mode === "split") && !runningAgent && !secLoading,
+    staleOnResumeMs: 30_000,
+  });
 
   async function handleLoadSavedThread(tid: string) {
     if (runningAgent) return;

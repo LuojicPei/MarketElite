@@ -195,9 +195,14 @@ function StablecoinAndOiChart({
     const gridLineColor = dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)";
 
     const perpByDate = new Map(perpSeries.map((p) => [p.date, p]));
+    // Binance openInterestHist retains trailing 30 days; align both series on the common 30D window when both exist
+    const alignedStable =
+      perpSeries.length > 0 && stableSeries.length > perpSeries.length
+        ? stableSeries.filter((s) => s.date >= perpSeries[0].date)
+        : stableSeries;
     const dateAxis =
-      stableSeries.length > 0
-        ? stableSeries.map((s) => s.date)
+      alignedStable.length > 0
+        ? alignedStable.map((s) => s.date)
         : perpSeries.map((p) => p.date);
     const labels = dateAxis.map((d) => d.slice(5));
     const stableByDate = new Map(stableSeries.map((s) => [s.date, s.total_b]));
@@ -299,7 +304,7 @@ function StablecoinAndOiChart({
   return <div ref={chartRef} className={`w-full ${heightClass}`} />;
 }
 
-export default function OnChainPulseModule({
+function OnChainPulseModule({
   theme,
   data,
   loading = false,
@@ -517,7 +522,7 @@ export default function OnChainPulseModule({
         <div className="flex min-h-0 flex-col rounded-xl bg-white/70 p-2 dark:bg-black/25">
           <div className="mb-1 flex shrink-0 items-center justify-between px-1">
             <span className="font-sans text-[11px] font-bold text-zinc-800 dark:text-zinc-200">
-              近35日全球稳定币买盘弹药 vs Binance 永续持仓量（OI）
+              {perpSeries.length > 0 ? "近30日" : "近35日"}全球稳定币买盘弹药 vs Binance 永续持仓量（OI）
             </span>
             <span className="font-mono text-[9.5px] text-zinc-500 dark:text-zinc-400">
               吃单买卖比 {perp?.taker_buy_sell_ratio != null ? perp.taker_buy_sell_ratio.toFixed(2) : "—"}
@@ -612,3 +617,5 @@ export default function OnChainPulseModule({
     </SpotlightBlock>
   );
 }
+
+export default React.memo(OnChainPulseModule);

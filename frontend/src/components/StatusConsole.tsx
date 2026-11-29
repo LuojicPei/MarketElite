@@ -30,6 +30,7 @@ import {
   runDataQualityAudit,
   verifyDataPlatformAdminToken,
 } from "@/lib/api";
+import { notifyDataSynced, useAutoRefresh } from "@/hooks/useAutoRefresh";
 
 const ADMIN_SESSION_STORAGE_KEY = "me_dataplatform_admin_token";
 
@@ -81,9 +82,11 @@ export default function StatusConsole() {
     }
   }, []);
 
-  const loadAllPlatformState = useCallback(async () => {
-    setLoading(true);
-    setApiError(null);
+  const loadAllPlatformState = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+      setApiError(null);
+    }
     const t0 = performance.now();
     try {
       const [h, ov, rag, evRuns] = await Promise.all([
@@ -97,16 +100,27 @@ export default function StatusConsole() {
       if (rag) setRagData(rag);
       if (evRuns) setEvalRunsData(evRuns);
       setRoundTripMs(Math.round(performance.now() - t0));
+      notifyDataSynced(silent ? "infra-poll" : "infra-load");
     } catch (err) {
-      setApiError(err instanceof Error ? err.message : "无法读取数据与评测中台状态");
+      if (!silent) {
+        setApiError(err instanceof Error ? err.message : "无法读取数据与评测中台状态");
+      }
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    void loadAllPlatformState();
+    void loadAllPlatformState(false);
   }, [loadAllPlatformState]);
+
+  const refreshInfraSilently = useCallback(() => loadAllPlatformState(true), [loadAllPlatformState]);
+  useAutoRefresh(refreshInfraSilently, 60_000, {
+    enabled: !loading && !runningQuality && !verifyingToken,
+    staleOnResumeMs: 30_000,
+  });
 
   const handleRerunQuality = async () => {
     if (isReadOnly) return;

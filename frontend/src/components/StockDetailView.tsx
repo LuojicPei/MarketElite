@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -20,6 +20,7 @@ import StockLogoBadge from "@/components/StockLogoBadge";
 import AssetCandlestickChart from "@/components/charts/AssetCandlestickChart";
 import GexProfileChart from "@/components/charts/GexProfileChart";
 import { useTheme } from "@/components/ThemeProvider";
+import { notifyDataSynced, useAutoRefresh } from "@/hooks/useAutoRefresh";
 import {
   AssetDetailResponse,
   SecSearchResponse,
@@ -107,7 +108,10 @@ export default function StockDetailView({
     setSecError(null);
     fetchAssetDetail(symbol, 260, true, true)
       .then((res) => {
-        if (alive) setDetail(res);
+        if (alive) {
+          setDetail(res);
+          notifyDataSynced("stock-init");
+        }
       })
       .catch((err) => {
         if (alive) {
@@ -122,6 +126,19 @@ export default function StockDetailView({
       alive = false;
     };
   }, [symbol]);
+
+  const refreshDetailSilently = useCallback(async () => {
+    const res = await fetchAssetDetail(symbol, 260, true, true);
+    setDetail((prev) =>
+      prev && prev.symbol.toUpperCase() !== res.symbol.toUpperCase() ? prev : res
+    );
+    notifyDataSynced("stock-poll");
+  }, [symbol]);
+
+  useAutoRefresh(refreshDetailSilently, 45_000, {
+    enabled: Boolean(symbol) && !loading,
+    staleOnResumeMs: 25_000,
+  });
 
   const handleJump = (e: React.FormEvent) => {
     e.preventDefault();

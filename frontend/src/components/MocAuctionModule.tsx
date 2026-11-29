@@ -174,7 +174,7 @@ function MocChartCanvas({
   return <div ref={chartRef} className={`w-full ${heightClass}`} />;
 }
 
-export default function MocAuctionModule({
+function MocAuctionModule({
   theme,
   data,
   loading = false,
@@ -410,3 +410,5 @@ export default function MocAuctionModule({
     </SpotlightBlock>
   );
 }
+
+export default React.memo(MocAuctionModule);

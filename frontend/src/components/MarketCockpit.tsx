@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutGroup, motion } from "framer-motion";
 import {
   Activity,
@@ -8,7 +8,6 @@ import {
   Coffee,
   LayoutGrid,
   Moon,
-  RefreshCw,
   Settings,
   ShieldAlert,
   Sun,
@@ -27,6 +26,7 @@ import WatchlistWorkspace from "@/components/WatchlistWorkspace";
 import { PortfolioWatchdogView } from "@/components/PortfolioWatchdogView";
 import { useTheme } from "@/components/ThemeProvider";
 import { SETTINGS_UPDATED_EVENT, hasLocalByokKey } from "@/lib/clientSettings";
+import { DATA_SYNCED_EVENT, notifyDataSynced, useAutoRefresh } from "@/hooks/useAutoRefresh";
 import {
   DashboardLayoutState,
   LayoutPresetId,
@@ -70,7 +70,6 @@ import {
   fetchSentimentPulse,
   fetchWatchdogAlerts,
   fetchWatchlist,
-  triggerPipelineSync,
   updateWatchlist,
 } from "@/lib/api";
 
@@ -102,8 +101,10 @@ export default function MarketCockpit({
   const [institutionalFlow, setInstitutionalFlow] = useState<InstitutionalFlowResponse | null>(null);
   const [sectorHeatmap, setSectorHeatmap] = useState<SectorHeatmapResponse | null>(null);
   const [marketMovers, setMarketMovers] = useState<MarketMoversResponse | null>(null);
+  const [moversLoading, setMoversLoading] = useState<boolean>(true);
   const [optionsRadar, setOptionsRadar] = useState<OptionsRadarResponse | null>(null);
   const [optionsLoading, setOptionsLoading] = useState<boolean>(true);
+  const [optionsError, setOptionsError] = useState<string | null>(null);
   const [regimeHistory, setRegimeHistory] = useState<RegimeHistoryPoint[]>([]);
   const [unackedAlerts, setUnackedAlerts] = useState<number>(0);
 
@@ -116,7 +117,6 @@ export default function MarketCockpit({
   const [watchlistMutating, setWatchlistMutating] = useState<boolean>(false);
   const [watchlistError, setWatchlistError] = useState<string | null>(null);
 
-  const [tickerSearchInput, setTickerSearchInput] = useState<string>("");
   const [searchingTicker, setSearchingTicker] = useState<boolean>(false);
   const [tickerSearchError, setTickerSearchError] = useState<string | null>(null);
 
@@ -151,7 +151,9 @@ export default function MarketCockpit({
   const [moversMinPrice, setMoversMinPrice] = useState<number>(2.0);
   const [loading, setLoading] = useState<boolean>(true);
   const [assetLoading, setAssetLoading] = useState<boolean>(false);
-  const [syncing, setSyncing] = useState<boolean>(false);
+  const [secondaryReady, setSecondaryReady] = useState<boolean>(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [syncClockText, setSyncClockText] = useState<string>("--:--");
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [riskHandoffDraft, setRiskHandoffDraft] = useState<RiskPrefillDraft | null>(null);
   const [copilotQueryDraft, setCopilotQueryDraft] = useState<{
@@ -258,72 +260,160 @@ export default function MarketCockpit({
     setLayoutState(next);
   }, []);
 
-  const loadDiscoverNewsData = useCallback(async (forceRefresh = false) => {
-    setDiscoverLoading(true);
+  const watchlistItemsRef = useRef<WatchlistAssetItem[]>(watchlistItems);
+  watchlistItemsRef.current = watchlistItems;
+  const watchlistMutatingRef = useRef<boolean>(false);
+  const watchlistReqSeqRef = useRef<number>(0);
+  const selectedSymbolRef = useRef<string>(selectedSymbol);
+  selectedSymbolRef.current = selectedSymbol;
+  const optionsTargetRef = useRef<string>(optionsTargetSymbol);
+  optionsTargetRef.current = optionsTargetSymbol;
+  const optionsBucketRef = useRef<OptionsExpiryBucket>(optionsBucket);
+  optionsBucketRef.current = optionsBucket;
+  const mocSymbolRef = useRef<string>(mocSymbol);
+  mocSymbolRef.current = mocSymbol;
+  const darkPoolTargetRef = useRef<string>(darkPoolTargetSymbol);
+  darkPoolTargetRef.current = darkPoolTargetSymbol;
+  const moversMinPriceRef = useRef<number>(moversMinPrice);
+  moversMinPriceRef.current = moversMinPrice;
+  const lastCockpitSyncRef = useRef<number>(0);
+  const lastWatchlistSyncRef = useRef<number>(0);
+
+  useEffect(() => {
+    const onDataSynced = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ syncedAt?: number }>).detail;
+      setLastSyncedAt(detail?.syncedAt || Date.now());
+    };
+    window.addEventListener(DATA_SYNCED_EVENT, onDataSynced);
+    return () => window.removeEventListener(DATA_SYNCED_EVENT, onDataSynced);
+  }, []);
+
+  useEffect(() => {
+    if (!lastSyncedAt) return;
+    try {
+      const formatted = new Date(lastSyncedAt).toLocaleTimeString("zh-CN", {
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      setSyncClockText(formatted);
+    } catch {
+      setSyncClockText("已同步");
+    }
+  }, [lastSyncedAt]);
+
+  const loadDiscoverNewsData = useCallback(async (forceRefresh = false, silent = false) => {
+    if (!silent) {
+      setDiscoverLoading(true);
+    }
     try {
       const res = await fetchDiscoverNews(21, forceRefresh);
-      setDiscoverNews(res.items);
+      setDiscoverNews((prev) => (res.items.length > 0 || prev.length === 0 ? res.items : prev));
       setDiscoverError(null);
     } catch (err) {
-      setDiscoverError(err instanceof Error ? err.message : "无法获取市场要闻");
+      if (!silent) {
+        setDiscoverError(err instanceof Error ? err.message : "无法获取市场要闻");
+      }
     } finally {
-      setDiscoverLoading(false);
+      if (!silent) {
+        setDiscoverLoading(false);
+      }
     }
   }, []);
 
-  const loadWatchlistData = useCallback(async () => {
-    setWatchlistLoading(true);
+  const loadWatchlistData = useCallback(async (silent = false) => {
+    if (silent && watchlistMutatingRef.current) return;
+    const reqSeq = ++watchlistReqSeqRef.current;
+    if (!silent) {
+      setWatchlistLoading(true);
+    }
     try {
       const res = await fetchWatchlist();
+      if (reqSeq !== watchlistReqSeqRef.current) return;
+      if (silent && watchlistMutatingRef.current) return;
       setWatchlistItems(res.items);
       setWatchlistError(null);
+      lastWatchlistSyncRef.current = Date.now();
+      notifyDataSynced(silent ? "watchlist-poll" : "watchlist-load");
     } catch (err) {
-      setWatchlistError(err instanceof Error ? err.message : "无法读取关注列表");
+      if (!silent && reqSeq === watchlistReqSeqRef.current) {
+        setWatchlistError(err instanceof Error ? err.message : "无法读取关注列表");
+      }
     } finally {
-      setWatchlistLoading(false);
+      if (!silent) {
+        setWatchlistLoading(false);
+      }
     }
   }, []);
 
-  const loadOverviewAndAssets = useCallback(async () => {
-    setError(null);
+  const loadOverviewCoreWave = useCallback(async (silent = false) => {
+    if (!silent) {
+      setError(null);
+    }
     try {
-      const [ov, pulse, benches, inst, heatmap, movers, hist, alRes, onchain] = await Promise.all([
+      const [ov, pulse, benches] = await Promise.all([
         fetchDashboardOverview(),
         fetchSentimentPulse().catch(() => null),
         fetchCoreBenchmarks().catch(() => null),
-        fetchInstitutionalFlow().catch(() => null),
-        fetchSectorHeatmap().catch(() => null),
-        fetchMarketMovers(false, moversMinPrice).catch(() => null),
-        fetchRegimeHistory(30).catch(() => ({ count: 0, history: [] })),
-        fetchWatchdogAlerts(20).catch(() => ({ count: 0, alerts: [] })),
-        fetchOnChainPulse().catch(() => null),
       ]);
       setOverview(ov);
       if (pulse) setSentimentPulse(pulse);
       if (benches?.items) setCoreBenchmarks(benches.items);
+      lastCockpitSyncRef.current = Date.now();
+      notifyDataSynced(silent ? "cockpit-core-poll" : "cockpit-core");
+    } catch (err) {
+      if (!silent) {
+        setError(err instanceof Error ? err.message : "Failed loading MarketElite cockpit");
+      }
+    } finally {
+      if (!silent) {
+        setLoading(false);
+      }
+    }
+  }, []);
+
+  const loadSecondaryWave = useCallback(async (silent = false) => {
+    try {
+      const [inst, heatmap, movers, hist, alRes, onchain] = await Promise.all([
+        fetchInstitutionalFlow().catch(() => null),
+        fetchSectorHeatmap().catch(() => null),
+        fetchMarketMovers(false, moversMinPriceRef.current).catch(() => null),
+        fetchRegimeHistory(30).catch(() => ({ count: 0, history: [] })),
+        fetchWatchdogAlerts(20).catch(() => ({ count: 0, alerts: [] })),
+        fetchOnChainPulse().catch(() => null),
+      ]);
       if (inst) setInstitutionalFlow(inst);
       if (heatmap) setSectorHeatmap(heatmap);
       if (movers) setMarketMovers(movers);
       if (onchain) setOnChainData(onchain);
       setRegimeHistory(hist.history);
       setUnackedAlerts(alRes.alerts.filter((a) => !a.acknowledged).length);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed loading MarketElite cockpit");
+      lastCockpitSyncRef.current = Date.now();
+      notifyDataSynced(silent ? "cockpit-secondary-poll" : "cockpit-secondary");
     } finally {
-      setLoading(false);
-      setOnChainLoading(false);
+      if (!silent) {
+        setOnChainLoading(false);
+        setMoversLoading(false);
+      }
     }
-  }, [moversMinPrice]);
+  }, []);
 
   const handlePersistWatchlist = useCallback(async (nextSymbols: string[]) => {
+    watchlistMutatingRef.current = true;
+    const mutSeq = ++watchlistReqSeqRef.current;
     setWatchlistMutating(true);
     setWatchlistError(null);
     try {
       const updated = await updateWatchlist(nextSymbols);
-      setWatchlistItems(updated.items);
+      if (mutSeq === watchlistReqSeqRef.current) {
+        setWatchlistItems(updated.items);
+        lastWatchlistSyncRef.current = Date.now();
+        notifyDataSynced("watchlist-update");
+      }
     } catch (err) {
       setWatchlistError(err instanceof Error ? err.message : "更新关注列表失败");
     } finally {
+      watchlistMutatingRef.current = false;
       setWatchlistMutating(false);
     }
   }, []);
@@ -332,52 +422,91 @@ export default function MarketCockpit({
     async (symbol: string) => {
       const sym = symbol.toUpperCase().trim();
       if (!sym) return;
-      const current = watchlistItems.map((x) => x.symbol);
+      const current = watchlistItemsRef.current.map((x) => x.symbol);
       if (current.includes(sym)) {
         setWatchlistError(`${sym} 已在关注列表中`);
         return;
       }
       await handlePersistWatchlist([sym, ...current]);
     },
-    [watchlistItems, handlePersistWatchlist]
+    [handlePersistWatchlist]
   );
 
   const handleRemoveWatchlistSymbol = useCallback(
     async (symbol: string) => {
       const sym = symbol.toUpperCase().trim();
-      const next = watchlistItems.map((x) => x.symbol).filter((s) => s !== sym);
+      const next = watchlistItemsRef.current.map((x) => x.symbol).filter((s) => s !== sym);
       await handlePersistWatchlist(next);
     },
-    [watchlistItems, handlePersistWatchlist]
+    [handlePersistWatchlist]
   );
 
-  const handleToggleWatchlistSymbol = async (symbol: string) => {
-    const sym = symbol.toUpperCase().trim();
-    const current = watchlistItems.map((x) => x.symbol);
-    if (current.includes(sym)) {
-      await handlePersistWatchlist(current.filter((s) => s !== sym));
-    } else {
-      await handlePersistWatchlist([sym, ...current]);
-    }
-  };
-
-  const navigateView = useCallback((mode: CockpitViewMode, stockSym?: string) => {
-    setViewMode(mode);
-    if (mode !== "cockpit") {
-      setEditMode(false);
-    }
-    if (mode === "stock" && stockSym) {
-      const sym = stockSym.toUpperCase().trim();
-      setActiveStockSymbol(sym);
-      setSelectedSymbol(sym);
-      if (typeof window !== "undefined") {
-        window.history.pushState({ viewMode: "stock", symbol: sym }, "", `/stocks/${sym}`);
-        window.scrollTo({ top: 0, behavior: "smooth" });
+  const handleToggleWatchlistSymbol = useCallback(
+    async (symbol: string) => {
+      const sym = symbol.toUpperCase().trim();
+      const current = watchlistItemsRef.current.map((x) => x.symbol);
+      if (current.includes(sym)) {
+        await handlePersistWatchlist(current.filter((s) => s !== sym));
+      } else {
+        await handlePersistWatchlist([sym, ...current]);
       }
-    } else if (typeof window !== "undefined" && window.location.pathname !== "/") {
-      window.history.pushState({ viewMode: mode }, "", "/");
+    },
+    [handlePersistWatchlist]
+  );
+
+  const refreshCockpitPulseSilently = useCallback(async () => {
+    const [pulse, benches, movers, onchain] = await Promise.all([
+      fetchSentimentPulse().catch(() => null),
+      fetchCoreBenchmarks().catch(() => null),
+      fetchMarketMovers(false, moversMinPriceRef.current).catch(() => null),
+      fetchOnChainPulse().catch(() => null),
+    ]);
+    if (pulse) setSentimentPulse(pulse);
+    if (benches?.items) setCoreBenchmarks(benches.items);
+    if (movers) setMarketMovers(movers);
+    if (onchain) setOnChainData(onchain);
+    try {
+      const sym = selectedSymbolRef.current;
+      const detail = await fetchAssetDetail(sym, 260, true, true);
+      if (sym === selectedSymbolRef.current) {
+        setAssetDetail(detail);
+      }
+    } catch {
+      // Preserve existing chart cleanly on transient network blips
     }
+    lastCockpitSyncRef.current = Date.now();
+    notifyDataSynced("cockpit-pulse");
   }, []);
+
+  const navigateView = useCallback(
+    (mode: CockpitViewMode, stockSym?: string) => {
+      setViewMode(mode);
+      if (mode !== "cockpit") {
+        setEditMode(false);
+      }
+      if (mode === "stock" && stockSym) {
+        const sym = stockSym.toUpperCase().trim();
+        setActiveStockSymbol(sym);
+        setSelectedSymbol(sym);
+        if (typeof window !== "undefined") {
+          window.history.pushState({ viewMode: "stock", symbol: sym }, "", `/stocks/${sym}`);
+          window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+        return;
+      }
+      if (typeof window !== "undefined" && window.location.pathname !== "/") {
+        window.history.pushState({ viewMode: mode }, "", "/");
+      }
+      const now = Date.now();
+      if (mode === "cockpit" && now - lastCockpitSyncRef.current >= 30_000) {
+        void loadOverviewCoreWave(true);
+        void refreshCockpitPulseSilently();
+      } else if (mode === "watchlist" && now - lastWatchlistSyncRef.current >= 30_000) {
+        void loadWatchlistData(true);
+      }
+    },
+    [loadOverviewCoreWave, loadWatchlistData, refreshCockpitPulseSilently]
+  );
 
   useEffect(() => {
     const onPopState = () => {
@@ -398,67 +527,94 @@ export default function MarketCockpit({
 
   const assetReqSeqRef = React.useRef(0);
 
-  const loadAsset = useCallback(async (symbol: string) => {
+  const loadAsset = useCallback(async (symbol: string, silent = false) => {
     const reqId = ++assetReqSeqRef.current;
-    setAssetLoading(true);
+    if (!silent) {
+      setAssetLoading(true);
+    }
     try {
       const detail = await fetchAssetDetail(symbol, 260, true, true);
       if (reqId === assetReqSeqRef.current) {
         setAssetDetail(detail);
       }
     } catch {
-      if (reqId === assetReqSeqRef.current) {
+      if (!silent && reqId === assetReqSeqRef.current) {
         setAssetDetail(null);
       }
     } finally {
-      if (reqId === assetReqSeqRef.current) {
+      if (!silent && reqId === assetReqSeqRef.current) {
         setAssetLoading(false);
       }
     }
   }, []);
 
-  const handleGlobalTickerSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const sym = tickerSearchInput.trim().toUpperCase();
-    if (!sym) return;
+  const handleGlobalTickerSearch = useCallback(async (rawSymbol: string): Promise<boolean> => {
+    const sym = rawSymbol.trim().toUpperCase();
+    if (!sym) return false;
     setSearchingTicker(true);
     setTickerSearchError(null);
     try {
       await ensureAsset(sym, false);
       setSelectedSymbol(sym);
-      setTickerSearchInput("");
+      return true;
     } catch (err) {
       setTickerSearchError(err instanceof Error ? err.message : `未找到美股代码 ${sym}`);
+      return false;
     } finally {
       setSearchingTicker(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    loadOverviewAndAssets();
-    loadWatchlistData();
-    loadDiscoverNewsData(false);
-    const newsTimer = window.setInterval(() => {
-      void loadDiscoverNewsData(false);
-    }, 15 * 60 * 1000);
-    return () => window.clearInterval(newsTimer);
-  }, [loadOverviewAndAssets, loadWatchlistData, loadDiscoverNewsData]);
+    void loadOverviewCoreWave(false);
+    void loadWatchlistData(false);
+    const wave2Timer = window.setTimeout(() => {
+      setSecondaryReady(true);
+      void loadSecondaryWave(false);
+      void loadDiscoverNewsData(false, false);
+    }, 150);
+    return () => window.clearTimeout(wave2Timer);
+  }, [loadOverviewCoreWave, loadSecondaryWave, loadWatchlistData, loadDiscoverNewsData]);
 
   const optionsReqSeqRef = React.useRef(0);
+  const optionsManualSeqRef = React.useRef(0);
+  const optionsAbortRef = React.useRef<AbortController | null>(null);
 
   const loadOptionsRadarData = useCallback(
-    async (sym: string, bucket: OptionsExpiryBucket, forceRefresh = false) => {
+    async (
+      sym: string,
+      bucket: OptionsExpiryBucket,
+      forceRefresh = false,
+      silent = false
+    ) => {
       const reqId = ++optionsReqSeqRef.current;
-      setOptionsLoading(true);
+      let controller: AbortController | null = null;
+      let manualId = optionsManualSeqRef.current;
+      if (!silent) {
+        optionsAbortRef.current?.abort();
+        controller = new AbortController();
+        optionsAbortRef.current = controller;
+        manualId = ++optionsManualSeqRef.current;
+        setOptionsLoading(true);
+        setOptionsError(null);
+      }
       try {
-        const res = await fetchOptionsRadar(sym, bucket, forceRefresh);
+        const res = await fetchOptionsRadar(sym, bucket, forceRefresh, controller?.signal);
         if (reqId === optionsReqSeqRef.current) {
           setOptionsRadar(res);
+          setOptionsError(null);
+          setOptionsLoading(false);
         }
-      } catch {
-        // Preserve previous radar snapshot cleanly on transient errors
+      } catch (err) {
+        if (controller?.signal.aborted) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (!silent && reqId === optionsReqSeqRef.current) {
+          setOptionsError(
+            err instanceof Error ? `${sym} 期权链请求失败：${err.message}` : `${sym} 期权链加载超时`
+          );
+        }
       } finally {
-        if (reqId === optionsReqSeqRef.current) {
+        if (!silent && manualId === optionsManualSeqRef.current) {
           setOptionsLoading(false);
         }
       }
@@ -467,81 +623,125 @@ export default function MarketCockpit({
   );
 
   useEffect(() => {
-    if (viewMode === "cockpit") {
-      void loadOptionsRadarData(optionsTargetSymbol, optionsBucket, false);
+    if (viewMode === "cockpit" && secondaryReady) {
+      void loadOptionsRadarData(optionsTargetSymbol, optionsBucket, false, false);
     }
-  }, [optionsTargetSymbol, optionsBucket, viewMode, loadOptionsRadarData]);
+  }, [optionsTargetSymbol, optionsBucket, viewMode, secondaryReady, loadOptionsRadarData]);
 
   const mocReqSeqRef = React.useRef(0);
-  const loadMocAuctionData = useCallback(async (sym: string, forceRefresh = false) => {
-    const reqId = ++mocReqSeqRef.current;
-    setMocLoading(true);
-    try {
-      const res = await fetchMocAuction(sym, forceRefresh);
-      if (reqId === mocReqSeqRef.current) {
-        setMocAuction(res);
+  const loadMocAuctionData = useCallback(
+    async (sym: string, forceRefresh = false, silent = false) => {
+      const reqId = ++mocReqSeqRef.current;
+      if (!silent) {
+        setMocLoading(true);
       }
-    } catch {
-      // Preserve last snapshot cleanly on transient network errors
-    } finally {
-      if (reqId === mocReqSeqRef.current) {
-        setMocLoading(false);
+      try {
+        const res = await fetchMocAuction(sym, forceRefresh);
+        if (reqId === mocReqSeqRef.current) {
+          setMocAuction(res);
+        }
+      } catch {
+        // Preserve last snapshot cleanly on transient network errors
+      } finally {
+        if (!silent && reqId === mocReqSeqRef.current) {
+          setMocLoading(false);
+        }
       }
-    }
-  }, []);
+    },
+    []
+  );
 
   useEffect(() => {
-    if (viewMode === "cockpit") {
-      void loadMocAuctionData(mocSymbol, false);
+    if (viewMode === "cockpit" && secondaryReady) {
+      void loadMocAuctionData(mocSymbol, false, false);
     }
-  }, [mocSymbol, viewMode, loadMocAuctionData]);
+  }, [mocSymbol, viewMode, secondaryReady, loadMocAuctionData]);
 
   const dpReqSeqRef = React.useRef(0);
-  const loadDarkPoolData = useCallback(async (sym: string, forceRefresh = false) => {
-    const reqId = ++dpReqSeqRef.current;
-    setDarkPoolLoading(true);
-    try {
-      const res = await fetchDarkPoolProfile(sym, forceRefresh);
-      if (reqId === dpReqSeqRef.current) {
-        setDarkPoolData(res);
+  const loadDarkPoolData = useCallback(
+    async (sym: string, forceRefresh = false, silent = false) => {
+      const reqId = ++dpReqSeqRef.current;
+      if (!silent) {
+        setDarkPoolLoading(true);
       }
-    } catch {
-      // Preserve last snapshot cleanly
-    } finally {
-      if (reqId === dpReqSeqRef.current) {
-        setDarkPoolLoading(false);
+      try {
+        const res = await fetchDarkPoolProfile(sym, forceRefresh);
+        if (reqId === dpReqSeqRef.current) {
+          setDarkPoolData(res);
+        }
+      } catch {
+        // Preserve last snapshot cleanly
+      } finally {
+        if (!silent && reqId === dpReqSeqRef.current) {
+          setDarkPoolLoading(false);
+        }
       }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (viewMode === "cockpit" && secondaryReady) {
+      void loadDarkPoolData(darkPoolTargetSymbol, false, false);
     }
-  }, []);
+  }, [darkPoolTargetSymbol, viewMode, secondaryReady, loadDarkPoolData]);
+
+  const refreshCockpitStructureSilently = useCallback(async () => {
+    await Promise.all([
+      loadOverviewCoreWave(true),
+      loadSecondaryWave(true),
+      loadOptionsRadarData(optionsTargetRef.current, optionsBucketRef.current, false, true),
+      loadMocAuctionData(mocSymbolRef.current, false, true),
+      loadDarkPoolData(darkPoolTargetRef.current, false, true),
+      loadWatchlistData(true),
+    ]);
+  }, [
+    loadOverviewCoreWave,
+    loadSecondaryWave,
+    loadOptionsRadarData,
+    loadMocAuctionData,
+    loadDarkPoolData,
+    loadWatchlistData,
+  ]);
+
+  // Full-site visibility-aware silent auto-refreshers (45s pulse / 120s structure / 60s watchlist / 15m news)
+  useAutoRefresh(refreshCockpitPulseSilently, 45_000, {
+    enabled: viewMode === "cockpit" && secondaryReady,
+    staleOnResumeMs: 25_000,
+  });
+
+  useAutoRefresh(refreshCockpitStructureSilently, 120_000, {
+    enabled: viewMode === "cockpit" && secondaryReady,
+    staleOnResumeMs: 45_000,
+  });
+
+  const refreshWatchlistSilently = useCallback(() => loadWatchlistData(true), [loadWatchlistData]);
+  useAutoRefresh(refreshWatchlistSilently, 60_000, {
+    enabled: viewMode === "watchlist",
+    staleOnResumeMs: 25_000,
+  });
+
+  const refreshNewsSilently = useCallback(
+    () => loadDiscoverNewsData(false, true),
+    [loadDiscoverNewsData]
+  );
+  useAutoRefresh(refreshNewsSilently, 15 * 60_000, {
+    enabled: secondaryReady,
+    staleOnResumeMs: 5 * 60_000,
+  });
+
+  useAutoRefresh(
+    useCallback(() => loadOverviewCoreWave(true), [loadOverviewCoreWave]),
+    15_000,
+    {
+      enabled: viewMode === "cockpit" && overview?.status === "empty_bootstrap_needed",
+      staleOnResumeMs: 10_000,
+    }
+  );
 
   useEffect(() => {
     if (viewMode === "cockpit") {
-      void loadDarkPoolData(darkPoolTargetSymbol, false);
-    }
-  }, [darkPoolTargetSymbol, viewMode, loadDarkPoolData]);
-
-  useEffect(() => {
-    if (viewMode !== "cockpit") return;
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      void fetchSentimentPulse()
-        .then((pulse) => setSentimentPulse(pulse))
-        .catch(() => {});
-      void fetchCoreBenchmarks()
-        .then((benches) => {
-          if (benches?.items) setCoreBenchmarks(benches.items);
-        })
-        .catch(() => {});
-      void fetchSectorHeatmap()
-        .then((hm) => setSectorHeatmap(hm))
-        .catch(() => {});
-    }, 120_000);
-    return () => window.clearInterval(timer);
-  }, [viewMode]);
-
-  useEffect(() => {
-    if (viewMode === "cockpit") {
-      loadAsset(selectedSymbol);
+      void loadAsset(selectedSymbol, false);
     }
   }, [selectedSymbol, viewMode, loadAsset]);
 
@@ -590,22 +790,28 @@ export default function MarketCockpit({
     setSelectedSymbol(sym);
   }, []);
 
-  const handleChangeSearchInput = useCallback((val: string) => {
-    setTickerSearchInput(val);
-  }, []);
-
   const handleOpenStockDetail = useCallback(
-    (sym: string) => navigateView("stock", sym),
+    (sym: string) => {
+      navigateView("stock", sym);
+    },
     [navigateView]
   );
 
-  const handleOpenMyWatchlist = useCallback(() => navigateView("watchlist"), [navigateView]);
+  const handleOpenMyWatchlist = useCallback(() => {
+    navigateView("watchlist");
+  }, [navigateView]);
 
-  const handleOpenAiDrawer = useCallback(() => setDrawerOpen(true), []);
+  const handleOpenAiDrawer = useCallback(() => {
+    setDrawerOpen(true);
+  }, []);
 
   const handleRefreshDiscover = useCallback(() => {
-    void loadDiscoverNewsData(true);
+    void loadDiscoverNewsData(true, false);
   }, [loadDiscoverNewsData]);
+
+  const handleRetryOptions = useCallback(() => {
+    void loadOptionsRadarData(optionsTargetRef.current, optionsBucketRef.current, true, false);
+  }, [loadOptionsRadarData]);
 
   const handleOpenEditMode = useCallback(() => {
     setEditMode(true);
@@ -615,24 +821,6 @@ export default function MarketCockpit({
   }, []);
 
   const handleCloseEditMode = useCallback(() => setEditMode(false), []);
-
-  const handleManualSync = async () => {
-    setSyncing(true);
-    try {
-      await triggerPipelineSync(false);
-      await loadOverviewAndAssets();
-      await loadOptionsRadarData(optionsTargetSymbol, optionsBucket, true);
-      await loadMocAuctionData(mocSymbol, true);
-      await loadDarkPoolData(darkPoolTargetSymbol, true);
-      await fetchOnChainPulse(true).then((oc) => setOnChainData(oc)).catch(() => {});
-      await loadAsset(selectedSymbol);
-      await loadDiscoverNewsData(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Sync failed");
-    } finally {
-      setSyncing(false);
-    }
-  };
 
   const leftNavItems = [
     { id: "cockpit" as const, label: "市场总览" },
@@ -655,7 +843,7 @@ export default function MarketCockpit({
         key={tabItem.id}
         type="button"
         onClick={() => navigateView(tabItem.id)}
-        className={`relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 font-sans text-[11.5px] tracking-tight transition-colors duration-200 2xl:gap-1.5 2xl:px-3 2xl:text-[13px] ${
+        className={`relative inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 py-1.5 font-sans text-[0.71875rem] tracking-tight transition-colors duration-200 2xl:gap-1.5 2xl:px-3 2xl:text-[0.8125rem] ${
           isActive
             ? "font-semibold text-zinc-950 dark:text-white"
             : "font-medium text-zinc-800 hover:text-zinc-950 dark:text-zinc-100 dark:hover:text-white"
@@ -670,12 +858,12 @@ export default function MarketCockpit({
         )}
         <span className="relative z-10">{tabItem.label}</span>
         {tabItem.id === "watchlist" && watchlistItems.length > 0 && (
-          <span className="relative z-10 rounded-full bg-zinc-950/[0.12] px-1.5 py-0.5 font-mono text-[10px] font-bold text-zinc-950 dark:bg-white/20 dark:text-white">
+          <span className="relative z-10 rounded-full bg-zinc-950/[0.12] px-1.5 py-0.5 font-mono text-[0.625rem] font-bold text-zinc-950 dark:bg-white/20 dark:text-white">
             {watchlistItems.length}
           </span>
         )}
         {tabItem.id === "portfolio" && unackedAlerts > 0 && (
-          <span className="relative z-10 rounded-full bg-rose-600 px-1.5 py-0.2 font-mono text-[10px] font-bold text-white shadow-sm">
+          <span className="relative z-10 rounded-full bg-rose-600 px-1.5 py-0.2 font-mono text-[0.625rem] font-bold text-white shadow-sm">
             {unackedAlerts}
           </span>
         )}
@@ -686,10 +874,10 @@ export default function MarketCockpit({
   return (
     <div className={`min-h-screen ${viewMode === "cockpit" ? "pb-14" : "pb-6"}`}>
       {/* Floating Apple Liquid Glass Split Architectural Navigation Bar (Zero Scrollbar) */}
-      <header className="pointer-events-none sticky top-0 z-40 px-2.5 pt-2.5 pb-1 sm:px-3 2xl:px-6">
-        <div className="mx-auto flex w-full max-w-[97vw] flex-wrap items-center justify-between gap-1.5 xl:flex-nowrap 2xl:max-w-[2380px] 2xl:gap-2.5">
+      <header className="pointer-events-none sticky top-0 z-40 transform-gpu px-2.5 pt-2.5 pb-1 sm:px-3 2xl:px-6">
+        <div className="mx-auto flex w-full max-w-[97vw] flex-wrap items-center justify-between gap-1.5 min-[1360px]:flex-nowrap 2xl:max-w-[2380px] 2xl:gap-2.5">
           {/* Left Floating Circular Glass Controls */}
-          <div className="pointer-events-auto flex items-center gap-1.5 2xl:gap-2">
+          <div className="pointer-events-auto flex shrink-0 items-center gap-1.5 2xl:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -700,7 +888,7 @@ export default function MarketCockpit({
               }}
               title={`AI 侧边协查舱 (${selectedSymbol})`}
               aria-label="Toggle AI Investigator Drawer"
-              className={`apple-liquid-glass-btn relative flex h-10 w-10 items-center justify-center rounded-full text-zinc-900 dark:text-white ${
+              className={`apple-liquid-glass-btn relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-900 dark:text-white ${
                 drawerOpen && viewMode === "cockpit"
                   ? "ring-2 ring-emerald-500/50 dark:ring-emerald-400/50"
                   : ""
@@ -713,26 +901,28 @@ export default function MarketCockpit({
               </span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleManualSync}
-              disabled={syncing}
+            <div
+              role="status"
+              aria-live="polite"
               title={
                 overview?.cache_source === "redis"
-                  ? "Redis Hot <50ms · 点击强制同步管线"
-                  : "同步市场宏观与量价管线"
+                  ? "全站自动静默更新中（45s–120s 自动保持最新 · Redis 热缓存生效）"
+                  : "全站自动静默更新中（45s–120s 自动保持最新）"
               }
-              className="apple-liquid-glass-btn inline-flex h-10 items-center gap-1.5 rounded-full px-2.5 font-mono text-xs font-semibold text-zinc-950 disabled:opacity-50 dark:text-white 2xl:px-3.5"
+              className="apple-liquid-glass inline-flex h-10 shrink-0 select-none items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-zinc-900 dark:text-zinc-100"
             >
-              <RefreshCw className={`relative z-10 h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-              <span className="relative z-10 hidden sm:inline">{syncing ? "同步中" : "同步"}</span>
-              {overview?.cache_source === "redis" && (
-                <span
-                  aria-label="Redis Hot"
-                  className="relative z-10 hidden h-1.5 w-1.5 rounded-full bg-emerald-500 lg:inline-block"
-                />
-              )}
-            </button>
+              <span className="relative z-10 flex h-2 w-2 shrink-0">
+                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.75)]" />
+              </span>
+              <span className="relative z-10 flex flex-col justify-center leading-none">
+                <span className="font-sans text-[0.5625rem] font-medium tracking-tight text-zinc-500 dark:text-zinc-400">
+                  数据时间
+                </span>
+                <span className="mt-0.5 font-mono text-[0.6875rem] font-bold leading-none tabular-nums text-zinc-900 dark:text-zinc-100">
+                  {syncClockText}
+                </span>
+              </span>
+            </div>
 
             <MarketSessionClock />
           </div>
@@ -740,10 +930,10 @@ export default function MarketCockpit({
           {/* Center Split Apple Liquid Glass Navigation Capsule + Rising Brand Emblem (NO overflow scrollbars) */}
           <nav
             aria-label="Primary Workspaces"
-            className="pointer-events-auto order-3 flex w-full justify-center xl:order-2 xl:w-auto"
+            className="pointer-events-auto order-3 flex w-full justify-center min-[1360px]:order-2 min-[1360px]:w-auto"
           >
             <LayoutGroup id="cockpit-nav-group">
-            <div className="apple-liquid-glass relative flex flex-wrap items-center justify-center gap-1 rounded-[24px] px-2 py-1 md:h-11 md:flex-nowrap md:rounded-full md:py-0">
+            <div className="apple-liquid-glass relative flex flex-wrap items-center justify-center gap-0.5 rounded-[24px] px-1.5 py-1 md:h-11 md:flex-nowrap md:rounded-full md:py-0 2xl:gap-1 2xl:px-2">
               <div className="relative z-10 flex shrink-0 items-center gap-0.5">{leftNavItems.map(renderNavPill)}</div>
 
               {/* Central Rising Brand Prism Crest */}
@@ -786,7 +976,7 @@ export default function MarketCockpit({
                     />
                   </svg>
                 </span>
-                <span className="hidden font-serif text-[15px] font-medium italic tracking-tight text-zinc-950 transition-colors duration-150 dark:text-white sm:inline 2xl:text-[17px]">
+                <span className="hidden font-serif text-[0.9375rem] font-medium italic tracking-tight text-zinc-950 transition-colors duration-150 dark:text-white sm:inline 2xl:text-[1.0625rem]">
                   MarketElite
                 </span>
               </button>
@@ -797,13 +987,13 @@ export default function MarketCockpit({
           </nav>
 
           {/* Right Floating Liquid Glass Controls: Macro Calendar, Theme Switcher, Layout Editor, Settings & GitHub */}
-          <div className="pointer-events-auto order-2 flex items-center gap-1.5 xl:order-3 2xl:gap-2">
+          <div className="pointer-events-auto order-2 flex shrink-0 items-center gap-1.5 min-[1360px]:order-3 2xl:gap-2">
             <MacroCalendarPill />
 
             <div
               role="group"
               aria-label="切换极昼纯白、暖阳米白或黑曜夜幕主题"
-              className="apple-liquid-glass inline-flex h-10 shrink-0 flex-nowrap items-center gap-0.5 rounded-full p-1 font-mono text-[11px] font-semibold"
+              className="apple-liquid-glass inline-flex h-10 shrink-0 flex-nowrap items-center gap-0.5 rounded-full p-1 font-mono text-[0.6875rem] font-semibold"
             >
               {(
                 [
@@ -941,7 +1131,7 @@ export default function MarketCockpit({
               onAddSymbol={handleAddWatchlistSymbol}
               onReorderSymbols={handlePersistWatchlist}
               onRemoveSymbol={handleRemoveWatchlistSymbol}
-              onOpenStockDetail={(sym) => navigateView("stock", sym)}
+              onOpenStockDetail={handleOpenStockDetail}
               onOpenSettings={() => setSettingsOpen(true)}
             />
           ) : viewMode === "stock" ? (
@@ -1007,7 +1197,7 @@ export default function MarketCockpit({
                   </span>
                   <button
                     type="button"
-                    onClick={loadOverviewAndAssets}
+                    onClick={() => void loadOverviewCoreWave(false)}
                     className="underline hover:text-rose-950 dark:hover:text-white"
                   >
                     Retry
@@ -1024,20 +1214,11 @@ export default function MarketCockpit({
               ) : overview?.status === "empty_bootstrap_needed" ? (
                 <SpotlightBlock tone="obsidian" className="p-8 text-center">
                   <p className="font-serif text-2xl italic text-white">
-                    Deterministic Market Cache Pending Bootstrap
+                    市场快照初始化准备中
                   </p>
                   <p className="mt-2 font-mono text-xs text-zinc-400">
-                    {overview.message}
+                    后台正自动拉取与填充全量基准数据，页面每 15 秒会自动检测并渲染，无需手动刷新。
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleManualSync}
-                    disabled={syncing}
-                    className="mt-5 inline-flex items-center gap-2 rounded-full bg-white px-5 py-2 font-mono text-xs font-medium text-zinc-950 transition hover:bg-zinc-200"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-                    Run Initial Phase 1 Pipeline Sync
-                  </button>
                 </SpotlightBlock>
               ) : (
                 <OverviewBentoGrid
@@ -1048,17 +1229,20 @@ export default function MarketCockpit({
                   institutionalFlow={institutionalFlow}
                   sectorHeatmap={sectorHeatmap}
                   marketMovers={marketMovers}
+                  moversLoading={moversLoading}
                   moversMinPrice={moversMinPrice}
                   onToggleMoversMinPrice={handleToggleMoversMinPrice}
                   onRefreshMovers={handleRefreshMovers}
                   optionsRadar={optionsRadar}
                   optionsLoading={optionsLoading}
+                  optionsError={optionsError}
                   optionsTargetSymbol={optionsTargetSymbol}
                   optionsFollowMain={optionsFollowMain}
                   optionsBucket={optionsBucket}
                   onSelectOptionsPreset={handleSelectOptionsPreset}
                   onToggleOptionsFollowMain={handleToggleOptionsFollowMain}
                   onChangeOptionsBucket={handleChangeOptionsBucket}
+                  onRetryOptions={handleRetryOptions}
                   mocData={mocAuction}
                   mocLoading={mocLoading}
                   mocSymbol={mocSymbol}
@@ -1076,8 +1260,6 @@ export default function MarketCockpit({
                   onSelectSymbol={handleSelectSymbolMemo}
                   assetDetail={assetDetail}
                   assetLoading={assetLoading}
-                  tickerSearchInput={tickerSearchInput}
-                  onChangeSearchInput={handleChangeSearchInput}
                   searchingTicker={searchingTicker}
                   tickerSearchError={tickerSearchError}
                   onSearchSubmit={handleGlobalTickerSearch}
@@ -1120,9 +1302,7 @@ export default function MarketCockpit({
         >
           <MacroTickerStrip
             selectedSymbol={selectedSymbol}
-            onSelectProxy={(proxySymbol) => {
-              setSelectedSymbol(proxySymbol);
-            }}
+            onSelectProxy={handleSelectSymbolMemo}
           />
         </motion.div>
       )}

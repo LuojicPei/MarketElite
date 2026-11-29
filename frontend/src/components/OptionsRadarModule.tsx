@@ -13,6 +13,7 @@ interface OptionsRadarModuleProps {
   theme: "light" | "dark";
   data: OptionsRadarResponse | null;
   loading?: boolean;
+  errorMessage?: string | null;
   targetSymbol: string;
   followMainChart: boolean;
   mainSymbol: string;
@@ -20,6 +21,7 @@ interface OptionsRadarModuleProps {
   onSelectPresetSymbol: (sym: "SPY" | "QQQ" | "IWM") => void;
   onToggleFollowMain: () => void;
   onChangeBucket: (bucket: OptionsExpiryBucket) => void;
+  onRetry?: () => void;
 }
 
 type OptionsChartTab = "gex" | "oi_vol" | "iv_skew";
@@ -42,8 +44,9 @@ function fmtUsdCompact(val: number | null | undefined): string {
 
 function OptionsRadarModule({
   theme,
-  data,
+  data: rawData,
   loading = false,
+  errorMessage = null,
   targetSymbol,
   followMainChart,
   mainSymbol,
@@ -51,13 +54,17 @@ function OptionsRadarModule({
   onSelectPresetSymbol,
   onToggleFollowMain,
   onChangeBucket,
+  onRetry,
 }: OptionsRadarModuleProps) {
   const [chartTab, setChartTab] = useState<OptionsChartTab>("gex");
   const chartRef = useRef<HTMLDivElement | null>(null);
   const dark = theme === "dark";
 
+  const isSwitchingSymbol = Boolean(rawData?.symbol && rawData.symbol !== targetSymbol);
+  const data = isSwitchingSymbol ? null : rawData;
   const profile = useMemo(() => data?.strike_profile ?? [], [data]);
   const spotPrice = data?.spot_price ?? 0;
+  const showLoadingOverlay = loading && (profile.length === 0 || isSwitchingSymbol);
 
   useEffect(() => {
     const el = chartRef.current;
@@ -296,6 +303,11 @@ function OptionsRadarModule({
             <Activity className="h-4 w-4 text-emerald-500" />
             <span>{targetSymbol} 期权全景雷达与异动扫单</span>
           </div>
+          {showLoadingOverlay && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-700 dark:text-emerald-300">
+              拉取中...
+            </span>
+          )}
           {spotPrice > 0 && (
             <span className="rounded-md bg-zinc-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-zinc-900 dark:bg-white/10 dark:text-white">
               现价 ${spotPrice.toFixed(2)}
@@ -375,20 +387,31 @@ function OptionsRadarModule({
       </div>
 
       {/* Unsupported or Error State */}
-      {data && data.status !== "ok" ? (
+      {(data && data.status !== "ok") || (errorMessage && !loading && profile.length === 0) ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-white/50 p-6 text-center dark:border-white/15 dark:bg-white/[0.03]">
           <ShieldAlert className="h-6 w-6 text-amber-500" />
           <div className="font-sans text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            {data.reason || `${targetSymbol} 期权链暂未加载`}
+            {data?.reason || errorMessage || `${targetSymbol} 期权链暂未加载`}
           </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => onSelectPresetSymbol("SPY")}
-              className="rounded-lg bg-zinc-950 px-3 py-1 font-mono text-xs font-semibold text-white dark:bg-white dark:text-zinc-950"
-            >
-              切回 SPY 期权雷达
-            </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="rounded-lg border border-zinc-300 bg-white px-3 py-1 font-mono text-xs font-semibold text-zinc-900 transition hover:bg-zinc-100 dark:border-white/20 dark:bg-white/10 dark:text-white dark:hover:bg-white/20"
+              >
+                重新拉取 {targetSymbol}
+              </button>
+            )}
+            {targetSymbol !== "SPY" && (
+              <button
+                type="button"
+                onClick={() => onSelectPresetSymbol("SPY")}
+                className="rounded-lg bg-zinc-950 px-3 py-1 font-mono text-xs font-semibold text-white dark:bg-white dark:text-zinc-950"
+              >
+                切回 SPY 期权雷达
+              </button>
+            )}
           </div>
         </div>
       ) : (
@@ -528,13 +551,14 @@ function OptionsRadarModule({
                 </span>
               </div>
 
-              {loading && profile.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center font-mono text-xs text-zinc-500">
-                  正在拉取 {targetSymbol} 全市场期权链 Greeks & OI...
-                </div>
-              ) : (
-                <div ref={chartRef} className="min-h-[205px] w-full flex-1" />
-              )}
+              <div className="relative flex min-h-[205px] flex-1">
+                <div ref={chartRef} className="h-full min-h-[205px] w-full flex-1" />
+                {showLoadingOverlay && (
+                  <div className="absolute inset-0 z-10 flex items-center justify-center rounded-lg bg-white/80 font-mono text-xs text-zinc-600 backdrop-blur-[2px] dark:bg-zinc-950/80 dark:text-zinc-300">
+                    正在拉取 {targetSymbol} 全市场期权链 Greeks & OI...
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Right Unusual Options Sweeps / Flow Radar */}

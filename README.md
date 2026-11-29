@@ -4,7 +4,7 @@
 
 **Production-Grade US Equity Market Structure, DataOps / 4-Track Eval Governance & Closed-Loop Multi-Agent Risk Workstation**
 
-[![Version](https://img.shields.io/badge/version-1.0.0-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.1-10b981?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
 [![Zero-Key Demo Ready](https://img.shields.io/badge/Quick_Start-0--Key_Demo_Snapshot-0ea5e9?style=flat-square)](#-快速启动0-key-开箱演示版--完整实时版)
 [![Python 3.10+](https://img.shields.io/badge/Backend-FastAPI_%2B_LangGraph_%2B_FastMCP-18181b?style=flat-square)](#核心架构与工程亮点)
@@ -130,10 +130,12 @@ backend/.venv/bin/python evals/run_eval.py
 
 ## 深度文档索引
 
-- **[系统架构规范 (ARCHITECTURE.md)](./docs/ARCHITECTURE.md)**：1 底座 + 3 Agent + DataOps 中台拓扑、7 大稳定性机制与 BYOK/多租户安全模型。
-- **[数据底座与指标规范 (MARKET_DATA_SPEC.md)](./docs/MARKET_DATA_SPEC.md)**：5 层认知指标、Estimated GEX 假设、微结构 6+6+12 数据源与降级回退策略。
+- **[工程交接与守护规范 (AGENTS.md)](./AGENTS.md)**：仓库结构、开发/生产镜像隔离红线、关键不变量及单测/构建验收清单（新开 AI 会话或新人接手首选）。
+- **[系统架构规范 (ARCHITECTURE.md)](./docs/ARCHITECTURE.md)**：1 底座 + 3 Agent + DataOps 中台拓扑、10 大稳定性与静默保鲜防线及 BYOK/多租户安全模型。
+- **[数据底座与指标规范 (MARKET_DATA_SPEC.md)](./docs/MARKET_DATA_SPEC.md)**：5 层认知指标、Estimated GEX 假设、微结构 6+6+12 数据源与降级容错边界。
 - **[4-Track 全栈评测体系 (evals/README.md)](./evals/README.md)**：54 条多维度数据集、RAG 数值忠实度审计、`pass^k` 轨迹一致率与红队防御测试。
-- **[UI 视觉与动效规范 (UI_DESIGN_SYSTEM.md)](./docs/UI_DESIGN_SYSTEM.md)**：三主题 Liquid Glass 引擎、Zero-Border Aurora 卡片系统与字体排版标尺。
-- **[VPS 公网生产部署指南 (DEPLOY_VPS.md)](./docs/DEPLOY_VPS.md)**：Cloudflare + Caddy 自动 HTTPS、定位 A 只读守卫 hardening 与防额度刷爆最佳实践。
-- **[工程里程碑档案 (ROADMAP.md)](./docs/ROADMAP.md)**：从 Phase 0 骨架到 v1.0 全栈 DataOps & Eval 治理中台的完整交付记录。
+- **[UI 视觉与动效规范 (UI_DESIGN_SYSTEM.md)](./docs/UI_DESIGN_SYSTEM.md)**：三主题 Liquid Glass 引擎、Zero-Border Aurora 卡片、自托管字体与笔记本多 DPI 等比适配规范。
+- **[VPS 公网生产部署指南 (DEPLOY_VPS.md)](./docs/DEPLOY_VPS.md)**：Cloudflare + Caddy 自动 HTTPS、定位 A 只读守卫 hardening 与低配机防 OOM 实践。
+- **[首次公网部署复盘与防复发手册 (DEPLOYMENT_POSTMORTEM_2026-11-27.md)](./docs/DEPLOYMENT_POSTMORTEM_2026-11-27.md)**：完整记录 `2C2G` 内存防 OOM、DNS 解析偏转、CFTC v3 异常流排查及对应代码级修复。
+- **[工程里程碑档案 (ROADMAP.md)](./docs/ROADMAP.md)**：从 Phase 0 骨架到 `v1.0.1` 稳定性加固的完整交付记录。
 - **[版本更新日志 (CHANGELOG.md)](./CHANGELOG.md)** | **[开源许可 (LICENSE · MIT)](./LICENSE)**

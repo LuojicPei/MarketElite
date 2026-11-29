@@ -2,6 +2,30 @@
 
 All notable releases and engineering milestones of **MarketElite** are documented in this file.
 
+## [1.0.1] - 2026-11-29
+
+Production deployment hardening, live UX/freshness upgrades, and reliability fixes following the initial `dailystocklab.com` (`2C / 1.6Gi RAM`) rollout.
+
+### Fixed & Hardened
+
+#### Deployment & Infrastructure
+- **CFTC Connectivity Probe OOM Fix ([backend/scripts/check_keys.py](./backend/scripts/check_keys.py))**: Switched Socrata `/api/v3/views/6dca-aqww/query.json` (which ignored v2 `$limit=1` and streamed full historical datasets) to `/resource/6dca-aqww.json`, added `_bounded_probe_get` (`12s` per-probe timeout + `4 MiB` response cap + flushed output), and added unit tests ([backend/tests/test_check_keys.py](./backend/tests/test_check_keys.py)).
+- **Offline Build-Safe Typography ([frontend/src/app/layout.tsx](./frontend/src/app/layout.tsx))**: Replaced build-time `next/font/google` fetches with self-hosted `@fontsource-variable/inter`, `@fontsource/instrument-serif`, and `@fontsource-variable/jetbrains-mono`.
+- **Low-RAM Production Compose Tuning ([docker-compose.prod.yml](./docker-compose.prod.yml))**: Gated `phoenix` behind `--profile observability` (with `PHOENIX_ENABLE_AUTH: "false"` parity), defaulted `ENABLE_TELEMETRY=${PROD_ENABLE_TELEMETRY:-false}`, capped Redis with `--maxmemory 128mb`, and added `start_period: 30s` on the `api` healthcheck.
+
+#### Live Data Resilience & Data Quality
+- **Options Radar Concurrency & Alpaca Retry ([backend/app/services/providers/alpaca.py](./backend/app/services/providers/alpaca.py), [OptionsRadarModule.tsx](./frontend/src/components/OptionsRadarModule.tsx))**: Parallelized contracts, snapshots, and spot fetches inside `_fetch_options_chain_raw`, added `limit=350 -> 150` fallback on Alpaca `400 DeadlineExceeded` / timeouts, wired `AbortController` and non-blocking switching overlays in the UI, and fixed stuck loading states.
+- **Empty GEX Persistence Guard (`DQ-03`) ([backend/app/services/pipeline.py](./backend/app/services/pipeline.py))**: Extracted `_build_valid_gex_snapshot` across `sync_options_gex` and `ensure_asset_persisted` so 0-contract tickers or `spot_price <= 0` responses are never written to `options_gex_snapshots`, keeping Data Quality `DQ-03` green (`6/6` pass in [test_dataplatform.py](./backend/tests/test_dataplatform.py)).
+- **Crypto On-Chain Binance `418` Tolerance ([backend/app/services/providers/onchain.py](./backend/app/services/providers/onchain.py), [resilience.py](./backend/app/services/resilience.py))**: Preserved `openInterestHist`, `fundingRate`, and `takerlongshortRatio` whenever Binance `premiumIndex` returns `418`, aligned 30-day OI axes in [OnChainPulseModule.tsx](./frontend/src/components/OnChainPulseModule.tsx), and added `soft_ttl_resolver` (`90s` retry TTL on degraded payloads).
+- **Half-Day MOC Session Fix ([backend/app/services/providers/moc_proxy.py](./backend/app/services/providers/moc_proxy.py))**: Excluded zero-volume closing-print artifact bars (e.g., `13:00 ET` on Thanksgiving Black Friday) so valid `12:45–13:00 ET` tail shares compute cleanly ([test_microstructure_modules.py](./backend/tests/test_microstructure_modules.py)).
+- **Discover News 21-Item Stability & Anti-401 Guard ([backend/app/services/news_discover.py](./backend/app/services/news_discover.py))**: Added `marketwatch.com` to `_PAYWALL_DIRECT_DOMAINS` (due to DataDome `401`), added Yahoo RSS true-outlet attribution (`_infer_rss_source_from_url`) + CNBC Tech RSS, replaced unthrottled 56-way parallel scraping with `asyncio.Semaphore(10)` two-wave verification, removed unverified-stub fallback when `verify_full_text=True`, added `_INFLIGHT_LIST_TASKS` request coalescing + anti-degradation cache merging, and added unit coverage in [test_market_api.py](./backend/tests/test_market_api.py).
+
+#### Frontend UX, Persistence & Scaling
+- **Public Domain Watchlist Persistence ([frontend/src/lib/clientSettings.ts](./frontend/src/lib/clientSettings.ts))**: Persisted auto-generated `ws-*` `workspaceId` values to both `localStorage` (`marketelite_workspace_id_v1`) and `SameSite=Lax` cookie (`marketelite_ws`) across public-domain reloads.
+- **Passive Sync Capsule & Silent Auto-Refresh ([frontend/src/hooks/useAutoRefresh.ts](./frontend/src/hooks/useAutoRefresh.ts), [MarketCockpit.tsx](./frontend/src/components/MarketCockpit.tsx))**: Replaced the public-`403` sync trigger with a compact passive 2-line status pill (`● 数据时间 HH:MM`), wired `DATA_SYNCED_EVENT` and visibility-aware polling across all six views (`市场总览`, `我的关注`, `个股详情`, `投研与风控台`, `模拟盘与复盘`, `数据与评测中台`), and added 30s catch-up on tab focus.
+- **Laptop Multi-DPI Scaling & Render Isolation ([globals.css](./frontend/src/app/globals.css), [OverviewBentoGrid.tsx](./frontend/src/components/OverviewBentoGrid.tsx), [DiscoverNewsShelf.tsx](./frontend/src/components/DiscoverNewsShelf.tsx))**: Added native `html { font-size: 90% }` scaling at `1280px–1759px` (`rowHeight=23, margin=[11,11]`) while keeping `1920px+` / `2560×1440` monitors at `100%`, enforced single-row `min-[1360px]:flex-nowrap` header layout, isolated `QuickTickerSearchForm`, removed nested Bento `motion.div` wrappers, and debounced `DiscoverNewsShelf` `ResizeObserver` via `requestAnimationFrame`.
+- **Docs & Postmortem**: Added [AGENTS.md](./AGENTS.md), [docs/DEPLOYMENT_POSTMORTEM_2026-11-27.md](./docs/DEPLOYMENT_POSTMORTEM_2026-11-27.md), and refreshed architecture, data spec, design system, roadmap, and VPS deployment guides.
+
 ## [1.0.0] - 2026-11-27
 
 First production-complete open-source release (**1 Deterministic Market Cockpit + 3 Closed-Loop Agents + DataOps & 4-Track Eval Governance Platform**).

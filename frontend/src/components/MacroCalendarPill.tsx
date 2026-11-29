@@ -223,14 +223,14 @@ export default function MacroCalendarPill() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         title={`下一关键美股事件：${headlineEvent.title}（${headlineEvent.beijingDateTimeZh}）`}
-        className="apple-liquid-glass-btn relative inline-flex h-10 items-center gap-1 rounded-full px-2 text-xs text-zinc-950 transition-all dark:text-white sm:px-2.5 2xl:gap-1.5 2xl:px-3"
+        className="apple-liquid-glass-btn relative inline-flex h-10 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-xs text-zinc-950 transition-all dark:text-white sm:px-2.5 2xl:gap-1.5 2xl:px-3"
       >
         <CalendarClock className="relative z-10 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-300" />
         <span className={`relative z-10 h-1.5 w-1.5 shrink-0 rounded-full ${headlineTone.dot}`} />
-        <span className="relative z-10 hidden font-sans text-[11px] font-semibold sm:inline">
+        <span className="relative z-10 hidden whitespace-nowrap font-sans text-[0.6875rem] font-semibold sm:inline">
           {shortTitle}
         </span>
-        <span className="relative z-10 rounded-full bg-zinc-950/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-zinc-800 dark:bg-white/[0.12] dark:text-zinc-100">
+        <span className="relative z-10 shrink-0 whitespace-nowrap rounded-full bg-zinc-950/[0.08] px-1.5 py-0.5 font-mono text-[0.625rem] font-semibold text-zinc-800 dark:bg-white/[0.12] dark:text-zinc-100">
           {headlineEvent.countdownBadge}
         </span>
         <ChevronDown

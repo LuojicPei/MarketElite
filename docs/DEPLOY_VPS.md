@@ -1,13 +1,14 @@
-# MarketElite 公网生产与作品集演示站部署指南（v1.0）
+# MarketElite 公网生产与作品集演示站部署指南（v1.0.1）
 
-> 适用定位：**作品集 + 公开只读体验站（Positioning A）** —— 访客可直接在线查看实时数据底座、DataOps 血缘、4-Track 评测成绩、免 Key 红蓝压测与沙盒复盘；同时通过只读守卫与 BYOK 机制严防服务端 API 额度被恶意刷爆。
+> 适用定位：**作品集 + 公开只读体验站（Positioning A）** —— 访客可直接在线查看实时数据底座、DataOps 血缘、4-Track 评测成绩、免 Key 红蓝压测与沙盒复盘；同时通过只读守卫、BYOK 机制与自选股双写 Cookie/Storage 隔离多租户数据并严防 API 额度刷爆。  
+> 开发者与新开会话交接约束参见 [AGENTS.md](../AGENTS.md)。
 
 ---
 
 ## 1. 服务器前置要求
-- Ubuntu 22.04 / 24.04 VPS（建议 2C4G 起步，开放 `80` / `443` 端口）
-- 已安装 Docker & Docker Compose Plugin
-- 已解析至服务器公网 IP 的域名（推荐配合 Cloudflare DNS 启用代理与 SSL）
+- Ubuntu 22.04 / 24.04 海外 VPS（推荐 `2C4G`；**若使用 `2C2G` / `1.6Gi` 可用内存机器**，构建前务必先挂载 `4GB` Swap 并采用“后端串行构建 → 前端单独构建”，详见 [首次部署复盘手册](./DEPLOYMENT_POSTMORTEM_2026-11-27.md)）
+- 已安装 Docker & Docker Compose Plugin（阿里云等海外机房若默认内网 DNS 导致境外域名解析异常，建议为系统 `systemd-resolved` 与 `/etc/docker/daemon.json` 配置 `"dns": ["1.1.1.1", "8.8.8.8"]`）
+- 已解析至服务器公网 IP 的域名（推荐 Cloudflare DNS：**首次签发证书前保持灰色云朵 DNS Only**，待网站 HTTPS 正常打开后再切 **`Full (strict)` + 橙色云朵代理**）
 
 ---
 
@@ -49,10 +50,17 @@ ADMIN_API_TOKEN=请替换为高强度管理员令牌
 
 ## 3. 启动全栈生产容器与数据初始化
 
+> **低内存（2C2G）与构建隔离提示**：
+> - [docker-compose.prod.yml](../docker-compose.prod.yml) 默认启动 **6 个核心服务**（约 `460MiB` 内存，2C2G 轻松常驻），`Redis` 限制 `--maxmemory 128mb`；`Arize Phoenix` 已移入 `observability` 按需 Profile（需 `>= 4GB` 内存时可设 `PROD_ENABLE_TELEMETRY=true` 并追加 `--profile observability`）。
+> - `docker-compose.dev.yml` 与 `docker-compose.prod.yml` 共用 `marketelite-frontend:latest` 镜像标签且内置不同 `NEXT_PUBLIC_API_BASE_URL`（本地 `:8100` vs 生产同源 `""`）。同机测试生产配置前务必执行 `docker compose -f docker-compose.prod.yml build frontend` 重建镜像，切勿直接复用本地 dev 镜像。
+
 ```bash
+# 标准 2C4G+ 一键启动（2C2G 机器建议分步 build 后执行 up -d --no-build）
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps
 ```
+
+*(如遇任何公网排障、DNS 偏转或小内存优化细节，参见 [首次部署故障复盘与工程防复发记录](./DEPLOYMENT_POSTMORTEM_2026-11-27.md)。)*
 
 ### 数据初始化（二选一）：
 - **路径 A（已在 `.env` 填好免费行情 Key）**：触发一次全量实时数据同步

@@ -308,11 +308,11 @@ function SectorHeatmapModule({
                   isTight ? "p-1.5" : "p-2"
                 } ${tone.bg} ${tone.border}`}
               >
-                <div className="flex items-start justify-between gap-1">
-                  <div className="min-w-0 leading-tight">
+                <div className="flex items-start justify-between gap-0.5">
+                  <div className="min-w-0 flex-1 leading-tight">
                     <div
-                      className={`truncate font-sans font-bold text-white ${
-                        isLarge ? "text-sm" : isTight ? "text-[11px]" : "text-xs"
+                      className={`font-sans font-bold text-white ${
+                        isLarge ? "truncate text-sm" : isTight ? "text-[10.5px] leading-tight" : "truncate text-xs"
                       }`}
                     >
                       {sector.short_zh}

@@ -87,6 +87,7 @@ function DiscoverNewsShelf({
   useEffect(() => {
     const el = boxRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
+    let rafId = 0;
     const update = (w: number, h: number) => {
       if (w <= 0 || h <= 0) return;
       setBoxSize((prev) =>
@@ -98,10 +99,18 @@ function DiscoverNewsShelf({
     update(el.clientWidth, el.clientHeight);
     const observer = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
-      if (rect) update(rect.width, rect.height);
+      const nextW = rect ? rect.width : el.clientWidth;
+      const nextH = rect ? rect.height : el.clientHeight;
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        update(nextW, nextH);
+      });
     });
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      observer.disconnect();
+    };
   }, []);
 
   useEffect(() => {
@@ -223,7 +232,7 @@ function DiscoverNewsShelf({
                 type="button"
                 onClick={onRefresh}
                 disabled={loading}
-                title="同步全站最新要闻（含 3 分钟防刷冷却）"
+                title="刷新最新全球要闻（含 90 秒防刷冷却）"
                 className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-zinc-300 bg-white/90 text-zinc-900 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-white/20 dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.15]"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />

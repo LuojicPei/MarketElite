@@ -102,11 +102,11 @@ export default function MarketSessionClock() {
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
         title="点击展开美股 24 小时交易时段全景图 & 中美双时钟"
-        className="apple-liquid-glass-btn group relative inline-flex h-10 items-center gap-1.5 rounded-full px-2 text-left text-xs text-zinc-950 transition-all dark:text-white sm:px-2.5 2xl:gap-2 2xl:px-3"
+        className="apple-liquid-glass-btn group relative inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-left text-xs text-zinc-950 transition-all dark:text-white sm:px-2.5 2xl:gap-2 2xl:px-3"
       >
         {/* Colored Session Status Pill */}
         <span
-          className={`relative z-10 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold tracking-tight ${getSessionPillTone(
+          className={`relative z-10 inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 font-sans text-[11px] font-semibold tracking-tight ${getSessionPillTone(
             session
           )}`}
         >
@@ -121,10 +121,10 @@ export default function MarketSessionClock() {
           <span>{sessionMeta.shortZh}</span>
         </span>
 
-        {/* Compact Mini 24h Progress Bar (2xl+) */}
+        {/* Compact Mini 24h Progress Bar (wide desktop monitors >=1820px only) */}
         <div
           aria-hidden="true"
-          className="relative z-10 hidden h-2 w-20 overflow-hidden rounded-full bg-zinc-300/60 dark:bg-white/15 2xl:block"
+          className="relative z-10 hidden h-2 w-20 overflow-hidden rounded-full bg-zinc-300/60 dark:bg-white/15 min-[1820px]:block"
         >
           {snapshot.todayBeijingSegments.map((seg, i) => (
             <span
@@ -147,29 +147,26 @@ export default function MarketSessionClock() {
         </div>
 
         {/* Friendly Dual Clocks + Countdown */}
-        <div className="relative z-10 flex items-center gap-1.5 font-mono text-[11px] leading-none">
-          <span className="font-semibold text-zinc-900 dark:text-zinc-100 md:hidden">
+        <div className="relative z-10 flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono text-[0.6875rem] leading-none">
+          <span className="whitespace-nowrap font-semibold text-zinc-900 dark:text-zinc-100 md:hidden">
             {snapshot.countdownShortText}
           </span>
 
-          <span className="hidden font-semibold text-zinc-900 dark:text-zinc-100 md:inline xl:hidden">
+          <span className="hidden whitespace-nowrap font-semibold text-zinc-900 dark:text-zinc-100 md:inline xl:hidden">
             {snapshot.nextTransitionLabelZh}
           </span>
 
-          <span className="hidden items-center gap-1.5 xl:inline-flex">
-            <span className="font-sans font-medium text-zinc-900 dark:text-zinc-100">
+          <span className="hidden items-center gap-1.5 whitespace-nowrap xl:inline-flex">
+            <span className="whitespace-nowrap font-sans font-medium text-zinc-900 dark:text-zinc-100">
               北京 {beijing.weekdayZh} {snapshot.beijingFriendly}
             </span>
-            <span className="hidden text-zinc-400 dark:text-zinc-500 min-[1520px]:inline">·</span>
-            <span className="hidden font-sans text-zinc-700 dark:text-zinc-300 min-[1680px]:inline">
+            <span className="hidden text-zinc-400 dark:text-zinc-500 min-[1820px]:inline">·</span>
+            <span className="hidden whitespace-nowrap font-sans text-zinc-700 dark:text-zinc-300 min-[1820px]:inline">
               美东 {eastern.weekdayZh} {snapshot.easternFriendly}
-            </span>
-            <span className="hidden font-sans text-zinc-600 dark:text-zinc-300 min-[1520px]:inline min-[1680px]:hidden">
-              美东 {eastern.weekdayZh} {etClockShort}
             </span>
           </span>
 
-          <span className="hidden rounded-full bg-zinc-950/[0.08] px-1.5 py-0.5 font-mono text-[10px] font-medium text-zinc-700 dark:bg-white/[0.12] dark:text-zinc-200 2xl:inline">
+          <span className="hidden shrink-0 whitespace-nowrap rounded-full bg-zinc-950/[0.08] px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-zinc-700 dark:bg-white/[0.12] dark:text-zinc-200 min-[1820px]:inline">
             {snapshot.nextTransitionLabelZh}
           </span>
         </div>

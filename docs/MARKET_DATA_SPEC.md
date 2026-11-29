@@ -1,6 +1,6 @@
-# MarketElite 数据底座、微结构体系与 0-Key 降级规范（v1.0）
+# MarketElite 数据底座、微结构体系与容错规范（v1.0.1）
 
-> 核心原则：**真实、零暗箱造假、显式标注延迟与假设边界，并在开源 0-Key 冷启动与实时全量行情之间平滑切换。**
+> 核心原则：**真实、零暗箱造假、显式标注延迟与假设边界，并在开源 0-Key 冷启动、实时全量行情与局部上游限流降级之间平滑切换。**
 
 ---
 
@@ -16,8 +16,10 @@
 ### 第 2 层：期权微结构与波动率期限（Alpaca Indicative + CBOE）
 * **Estimated GEX（做市商伽马敞口估算）**：
   * 拼接 Alpaca `/v1beta1/options/snapshots/{symbol}?feed=indicative`（报价、IV、Greeks）与 OCC 结算 `open_interest`（明确标注 T+1/T+2 OI 滞后与做市商仓位方向行业惯例）。
+  * **并发拉取与抗超时边界（[alpaca.py](../backend/app/services/providers/alpaca.py)）**：`_fetch_options_chain_raw` 并行拉取合约清单、Greeks 快照与标的最新价；快照分页以 `page_limit=350` 起步，若遇到 Alpaca gRPC 引擎返回 `400 DeadlineExceeded` 或超时则自动降至 `150` 重试并保留已取分页。
   * 公式：`Strike GEX ($/1% move) = Spot² × OI × 100 × Gamma × 0.01`。
   * 核心衍生价位：**Call Wall**（上方阻力集中位）、**Put Wall**（下方支撑防守位）、**Zero Gamma / Gamma Flip**（均值回归 vs 负伽马波动加速分界线）、**Put/Call Ratio**。
+  * **空快照拦截（[pipeline.py](../backend/app/services/pipeline.py)）**：通过 `_build_valid_gex_snapshot` 禁止将 `contracts_analyzed <= 0` 或 `spot_price <= 0` 的无期权标的写入 `options_gex_snapshots`。
 * **波动率期限结构**：`^VIX9D / ^VIX / ^VIX3M` 判断平滑 Contango vs 短期恐慌 Backwardation 倒挂。
 
 ### 第 3 层：大盘骨架、市场广度与 11 板块轮动
@@ -33,22 +35,22 @@
 ### 第 5 层：微结构 6+6+12 模块、仓位、日历与资讯流
 * **大盘 6+6+12 微结构扩展雷达**：
   * **暗池透明度代理 (`/api/market/darkpool`)**：FINRA ATS 延迟周报透明展示机构场外撮合占比，严格标明监管 2–4 周延迟周期，绝不伪造实时暗池。
-  * **MOC 尾盘与机构流向 (`/api/market/moc`, `/api/market/institutional-flow`)**：聚合大宗指数 ETF 尾盘与板块流向压力评分。
-  * **链上宏观流动性 (`/api/market/onchain`)**：整合 BTCUSDT、DefiLlama 稳定币市值总水位（购买力弹药）与加密衍生品脉搏。
-  * **机构期货仓位**：CFTC Socrata JSON 免 Key 周报（`ES` / `NQ` 等 Leveraged Funds & Asset Managers 净头寸）。
-  * **异动榜单 (`/api/market/movers`)** 与 **双语即时财经发现流 (`/api/market/discover`)**：支持站内零额度中英对照即时切换与缩略图本地代理。
+  * **MOC 尾盘与机构流向 (`/api/market/moc`, `/api/market/institutional-flow`)**：聚合大宗指数 ETF 尾盘与板块流向压力评分；[moc_proxy.py](../backend/app/services/providers/moc_proxy.py) 自动剔除半日提前休市/收盘后产生的 `volume == 0` 虚柱（支持感恩节黑五 `12:45–13:00 ET` 半日尾盘口径）。
+  * **链上宏观流动性 (`/api/market/onchain`)**：整合 CoinMetrics BTC 指标、DefiLlama 稳定币水位与 Binance `BTCUSDT` 永续合约脉搏。[onchain.py](../backend/app/services/providers/onchain.py) 在 `premiumIndex` 遭遇 `HTTP 418` 时保留 `openInterestHist`、`fundingRate` 与 `takerlongshortRatio` 时序（资金费率自动回退历史最新值），并通过 `soft_ttl_resolver` 对局部降级响应切换至 `90s` 短缓存以便快速恢复。
+  * **机构期货仓位**：CFTC Socrata v2 (`/resource/6dca-aqww.json`) 免 Key 周报（`ES` / `NQ` 等净头寸）。
+  * **异动榜单 (`/api/market/movers`)** 与 **双语即时财经发现流 (`/api/market/discover`)**：[news_discover.py](../backend/app/services/news_discover.py) 汇聚 CNBC（要闻/投资/科技）、Yahoo Finance RSS/Search、Finnhub 与 Alpaca News，排除 `marketwatch.com` 等反爬 `401`/付费域名作为主卡片（保留其作多信源关联统计），采用 `asyncio.Semaphore(10)` 两波并发校验高清真图与至少 3 段非付费正文，并在部分抓取波动时通过合并非受限历史缓存保障 `21/21` 条稳定输出与站内完整中文阅读体验。
 
 ---
 
 ## 二、 四层数仓（DataOps）与数据质量（DQ-01 ~ DQ-06）
 
-「数据与评测中台」实时巡检 **16 张 PostgreSQL 表** 与 Redis 关键健，按 **ODS（原始接入）→ DWD（清洗归一化）→ DWS（计算汇总特征/向量）→ ADS（交互交付表）** 展示全链路血缘，并自动运行 6 项数据质量审计：
+「数据与评测中台」实时巡检 **16 张 PostgreSQL 表** 与 Redis 关键键，按 **ODS（原始接入）→ DWD（清洗归一化）→ DWS（计算汇总特征/向量）→ ADS（交互交付表）** 展示全链路血缘，并自动运行 6 项数据质量审计：
 1. `DQ-01` 行情日线完整性与极值防错（`market_daily_bars`）
 2. `DQ-02` 宏观流动性与利率时序连续性（`macro_series`）
-3. `DQ-03` 期权链 GEX 与关键墙位合理性校验（`options_gex_snapshots`）
-4. `DQ-04` Discover 新闻满载与双语翻译完整率
+3. `DQ-03` 期权链 GEX 与关键墙位合理性校验（`options_gex_snapshots`，配合写入前 0 合约过滤确保常绿）
+4. `DQ-04` Discover 21 条新闻满载与中译完整率（`marketelite:news:discover:v10`）
 5. `DQ-05` 6 大业务表 `workspace_id` 多租户隔离键防越界审计
-6. `DQ-06` MOC / FINRA 暗池 / 链上微结构缓存健康探针
+6. `DQ-06` MOC / FINRA 暗池 / 链上微结构缓存健康探针（`degraded_sources` 为空）
 
 ---
 

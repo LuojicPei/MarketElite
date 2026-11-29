@@ -1762,12 +1762,13 @@ export async function fetchInstitutionalFlow(
 export async function fetchOptionsRadar(
   symbol: string,
   bucket: OptionsExpiryBucket = "all",
-  forceRefresh = false
+  forceRefresh = false,
+  signal?: AbortSignal
 ): Promise<OptionsRadarResponse> {
   const sym = encodeURIComponent(symbol.toUpperCase().trim());
   const res = await fetch(
     `${API_BASE}/api/market/options-radar?symbol=${sym}&bucket=${bucket}&force_refresh=${forceRefresh ? "true" : "false"}`,
-    { cache: "no-store" }
+    { cache: "no-store", signal }
   );
   if (!res.ok) {
     throw new Error(`Options radar fetch failed (${res.status})`);

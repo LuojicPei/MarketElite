@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import MiniKLineSparkline from "@/components/MiniKLineSparkline";
 import { fetchMacroTape, type MacroTapeItem } from "@/lib/api";
+import { notifyDataSynced } from "@/hooks/useAutoRefresh";
 
 interface MacroTickerStripProps {
   selectedSymbol: string;
@@ -50,25 +51,25 @@ const MacroTickerChip = React.memo(function MacroTickerChip({
         onSelectProxy(item.proxy_symbol, item);
       }}
       title={`${item.name} (${item.zh_name}) — 点击查看代理标的 ${item.proxy_symbol} 详情`}
-      className={`group relative flex h-full w-auto min-w-[172px] shrink-0 items-center justify-between gap-2.5 border-r border-zinc-200/75 px-3 text-left transition-colors hover:bg-zinc-900/[0.04] dark:border-white/[0.08] dark:hover:bg-white/[0.05] ${
+      className={`group relative flex h-full w-auto min-w-[10.75rem] shrink-0 items-center justify-between gap-2.5 border-r border-zinc-200/75 px-3 text-left transition-colors hover:bg-zinc-900/[0.04] dark:border-white/[0.08] dark:hover:bg-white/[0.05] ${
         isSelected ? "bg-blue-500/[0.06] dark:bg-sky-400/[0.08]" : ""
       }`}
     >
       <div className="shrink-0 whitespace-nowrap leading-tight">
         <div className="flex items-baseline gap-1">
-          <span className="font-sans text-[11px] font-bold tracking-tight text-blue-700 group-hover:underline dark:text-sky-400">
+          <span className="font-sans text-[0.6875rem] font-bold tracking-tight text-blue-700 group-hover:underline dark:text-sky-400">
             {item.name}
           </span>
-          <span className="font-sans text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+          <span className="font-sans text-[0.625rem] font-medium text-zinc-700 dark:text-zinc-300">
             {item.zh_name}
           </span>
         </div>
         <div className="flex items-baseline gap-2">
-          <span className="font-mono text-[11.5px] font-bold tabular-nums text-zinc-950 dark:text-zinc-50">
+          <span className="font-mono text-[0.71875rem] font-bold tabular-nums text-zinc-950 dark:text-zinc-50">
             {formatTapePrice(item.price, item.decimals, item.unit)}
           </span>
           <span
-            className={`font-mono text-[10px] font-semibold tabular-nums ${
+            className={`font-mono text-[0.625rem] font-semibold tabular-nums ${
               isUp
                 ? "text-emerald-700 dark:text-emerald-400"
                 : "text-rose-700 dark:text-rose-400"
@@ -113,6 +114,7 @@ function MacroTickerStrip({
       const res = await fetchMacroTape(false);
       if (Array.isArray(res.items) && res.items.length > 0) {
         setItems(res.items);
+        notifyDataSynced("macro-tape");
       }
     } catch {
       // Preserve last loaded strip on transient network blips
@@ -256,7 +258,7 @@ function MacroTickerStrip({
   return (
     <aside
       aria-label="Global Macro Live Ticker Tape"
-      className="macro-tape-rail fixed inset-x-0 bottom-0 z-40 h-[48px] select-none overflow-hidden"
+      className="macro-tape-rail fixed inset-x-0 bottom-0 z-40 h-12 select-none overflow-hidden"
       onMouseEnter={() => {
         hoveredRef.current = true;
       }}

@@ -225,7 +225,7 @@ function DarkPoolChartCanvas({
   return <div ref={chartRef} className={`w-full ${heightClass}`} />;
 }
 
-export default function DarkPoolModule({
+function DarkPoolModule({
   theme,
   data,
   loading = false,
@@ -532,3 +532,5 @@ export default function DarkPoolModule({
     </SpotlightBlock>
   );
 }
+
+export default React.memo(DarkPoolModule);

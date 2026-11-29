@@ -1,6 +1,7 @@
-# MarketElite 系统架构设计规范（v1.0）
+# MarketElite 系统架构设计规范（v1.0.1）
 
 > 核心定位：**1 个零 Token 确定性数据驾驶舱底座 + 3 个职责隔离的闭环 Agent + DataOps 与 4-Track 全栈评测治理中台**。
+> 配套实战交接清单参见 [AGENTS.md](../AGENTS.md)。
 
 ---
 
@@ -16,7 +17,7 @@ flowchart TB
         UI5["数据与评测中台 · 血缘 / DQ / RAG治理 / 4-Track Evals"]
     end
 
-    BrowserStorage["Browser localStorage<br/>BYOK LLM Key · 券商只读凭证 · Workspace ID"] -.->|"HTTP Headers 按次透传"| Gateway
+    BrowserStorage["Browser localStorage + Cookie<br/>BYOK Key · 券商凭证 · Workspace ID (marketelite_ws)"] -.->|"HTTP Headers 按次透传"| Gateway
 
     subgraph Edge["生产边缘层 (可选 VPS 部署)"]
         CF["Cloudflare CDN / WAF"] --> Caddy["Caddy 自动 HTTPS (flush_interval -1 禁用 SSE 缓冲)"]
@@ -81,14 +82,15 @@ flowchart TB
 
 ---
 
-## 3. 九大生产级稳定性与安全防线
+## 3. 十大生产级稳定性与安全防线
 
 1. **Agent 防死循环与超窗保护**：`agent_max_steps=8`、`45s` 墙钟超时、`agent_max_context_tokens=14000`；工具连续重复哈希拦截并在超限前跳转 `force_synthesize` 优雅收口。
 2. **下单隔离硬红线**：任何对话式 LLM 均无权调用实盘/模拟下单工具；实际委托只能由 HITL `resume_trade` 确定性节点在 `X-Admin-Token`（生产环境必填）与二次人数校验通过后发出；只读券商模式仅生成人工参考单并在本地沙盒演练记账。
-3. **弹性缓存与熔断器**：指数退避重试 + 60 秒 Redis 断路器 + **Soft-TTL / Hard-TTL 双级缓存**；上游抖动时返回带 `[Stale Cache]` 标注的兜底数据与降级来源追踪。
-4. **PostgreSQL Checkpointer 持久化断点**：采用 `langgraph-checkpoint-postgres` (`AsyncPostgresSaver` + `AsyncConnectionPool`，支持 `autocommit=True`、`prepare_threshold=0`、`dict_row`) 实现跨刷新、跨小时 HITL 断点恢复。
-5. **浏览器本地 BYOK 与 `ALLOW_SERVER_LLM_FALLBACK=false`**：大模型 API Key、IBKR/Binance/T212 只读凭证全部保存在访客浏览器 `localStorage`，随请求 Header 单次透传；服务端默认拒绝代付访客推理额度。
-6. **公网多租户工作空间隔离（`X-Workspace-Id`）**：6 张核心用户业务表（`paper_trades`、`watchdog_alerts`、`episodic_memories`、`user_watchlist_items`、`investigator_threads`、`imported_holdings`）全部强制带 `workspace_id` 索引隔离（由 DataPlatform `DQ-05` 持续审计）。
+3. **弹性缓存、降级短 TTL 与熔断器**：指数退避重试 + 60 秒 Redis 断路器 + **Soft-TTL / Hard-TTL 双级缓存（[resilience.py](../backend/app/services/resilience.py)）**；针对部分源降级场景支持 `soft_ttl_resolver`（如链上局部受限缩至 `90s` 快速恢复）并返回明确降级来源标注。
+4. **全站可见性感知静默更新与防 403**：全站六大视图接入 [useAutoRefresh.ts](../frontend/src/hooks/useAutoRefresh.ts) 与 `DATA_SYNCED_EVENT` 事件总线，仅在标签页可见时静默轮询并在失焦恢复超 30 秒后补齐；左上角采用被动状态胶囊（`● 数据时间 HH:MM`），杜绝公网访客误点 `POST /api/pipeline/sync` 触发 `403`。
+5. **PostgreSQL Checkpointer 持久化断点**：采用 `langgraph-checkpoint-postgres` (`AsyncPostgresSaver` + `AsyncConnectionPool`，支持 `autocommit=True`、`prepare_threshold=0`、`dict_row`) 实现跨刷新、跨小时 HITL 断点恢复。
+6. **浏览器本地 BYOK 与多租户双写持久化**：大模型 Key 与券商只读凭证仅存 `localStorage` 按次透传；`ALLOW_SERVER_LLM_FALLBACK=false` 拒绝代付访客推理额度。公网域名下自动生成的 `ws-*` `X-Workspace-Id`（[clientSettings.ts](../frontend/src/lib/clientSettings.ts)）同步写入 `localStorage` 与 `SameSite=Lax` Cookie（`marketelite_ws`），隔离 6 张核心业务表并经 `DQ-05` 持续审计。
 7. **定位 A 作品集只读守卫（`PUBLIC_SHOWCASE_READONLY`）**：公网展示站开放全量观测与只读 API；触发 4-Track Evals、管道同步、RAG 测试、熔断重置、手动实盘修改等变更操作必须通过 `X-Admin-Token` 校验。
-8. **4-Layer DataOps 观测与 6 项 DQ 守门**：覆盖 ODS → DWD → DWS → ADS 16 张数据表血缘追踪，定期审计行情极值、宏观连续性、GEX 墙结构、Discover 双语完整率、多租户隔离与微结构缓存健康。
-9. **4-Track 全栈评测回归**：上线或改 Prompt 后可在「数据与评测中台」或 CLI 一键运行 **54 条用例**（含确定性算子、RAG 数值防幻觉、LangGraph `pass^k` 轨迹一致率及 Prompt 注入/反事实红队验证）并持久化基线比对。
+8. **Discover 限流校验与防降级融合**：[news_discover.py](../backend/app/services/news_discover.py) 屏蔽无法抓取正文的 DataDome/付费域（含 `marketwatch.com`）进入主卡片，采用 `asyncio.Semaphore(10)` 两波并发校验与 `_INFLIGHT_LIST_TASKS` 请求合并，并在部分上游抖动时通过非受限历史缓存补齐防止条数断崖下跌。
+9. **4-Layer DataOps 观测与 6 项 DQ 守门**：覆盖 ODS → DWD → DWS → ADS 16 张数据表血缘追踪，[pipeline.py](../backend/app/services/pipeline.py) 通过 `_build_valid_gex_snapshot` 拦截无效 0 合约期权快照写入，确保 `DQ-01 ~ DQ-06` 全量稳态通过。
+10. **4-Track 全栈评测回归**：上线或改 Prompt 后可在「数据与评测中台」或 CLI 一键运行 **54 条用例**（含确定性算子、RAG 数值防幻觉、LangGraph `pass^k` 轨迹一致率及 Prompt 注入/反事实红队验证）并持久化基线比对。

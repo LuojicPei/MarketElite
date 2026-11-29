@@ -126,11 +126,11 @@ export default function CnnFearGreedGauge({
       }`}
     >
       <div className="flex items-center justify-between gap-1">
-        <span className="truncate font-sans text-[11px] font-bold text-zinc-900 dark:text-zinc-100">
+        <span className="truncate font-sans text-[0.6875rem] font-bold text-zinc-900 dark:text-zinc-100">
           {compact ? "CNN 恐慌" : "CNN 恐慌贪婪"}
         </span>
         <span
-          className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+          className={`shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[0.5625rem] font-bold ${
             source === "cnn_live"
               ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
               : "border-zinc-300 bg-zinc-100 text-zinc-700 dark:border-white/15 dark:bg-white/10 dark:text-zinc-300"
@@ -143,7 +143,7 @@ export default function CnnFearGreedGauge({
       {/* Semi-circle SVG Gauge matching CNN Fear & Greed dial */}
       <div
         className={`relative mx-auto flex w-full flex-col items-center ${
-          compact ? "mt-0 max-w-[126px]" : "mt-1 max-w-[230px]"
+          compact ? "mt-0 max-w-[7.875rem]" : "mt-1 max-w-[14.375rem]"
         }`}
       >
         <svg viewBox="0 0 220 124" className="w-full overflow-visible select-none">
@@ -234,7 +234,7 @@ export default function CnnFearGreedGauge({
           <div className={`${compact ? "mt-1" : "mt-1.5"} flex items-center justify-center`}>
             <span
               className={`inline-flex items-center rounded-full border font-sans font-bold ${
-                compact ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-0.5 text-[11px]"
+                compact ? "px-2 py-0.5 text-[0.625rem]" : "px-2.5 py-0.5 text-[0.6875rem]"
               } ${mood.badgeCls}`}
             >
               {compact ? mood.zh : `${mood.zh} · ${mood.en}`}
@@ -246,16 +246,16 @@ export default function CnnFearGreedGauge({
       {/* Historical Comparison Strip */}
       <div
         className={`grid grid-cols-3 gap-1 border-t border-zinc-200/80 text-center font-mono dark:border-white/10 ${
-          compact ? "mt-1 pt-1 text-[9px]" : "mt-2 pt-2 text-[10.5px]"
+          compact ? "mt-1 pt-1 text-[0.5625rem]" : "mt-2 pt-2 text-[0.65625rem]"
         }`}
       >
         <div className="rounded-md bg-zinc-100/80 px-1 py-1 dark:bg-white/[0.04]">
-          <div className="text-[9.5px] text-zinc-600 dark:text-zinc-400">昨收</div>
+          <div className="text-[0.59375rem] text-zinc-600 dark:text-zinc-400">昨收</div>
           <div className="font-bold text-zinc-900 dark:text-zinc-100">
             {previousClose != null ? Math.round(previousClose) : "—"}
             {deltaVsClose !== null && deltaVsClose !== 0 && (
               <span
-                className={`ml-0.5 text-[9.5px] ${
+                className={`ml-0.5 text-[0.59375rem] ${
                   deltaVsClose > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"
                 }`}
               >
@@ -265,13 +265,13 @@ export default function CnnFearGreedGauge({
           </div>
         </div>
         <div className="rounded-md bg-zinc-100/80 px-1 py-1 dark:bg-white/[0.04]">
-          <div className="text-[9.5px] text-zinc-600 dark:text-zinc-400">1周前</div>
+          <div className="text-[0.59375rem] text-zinc-600 dark:text-zinc-400">1周前</div>
           <div className="font-bold text-zinc-900 dark:text-zinc-100">
             {previous1Week != null ? Math.round(previous1Week) : "—"}
           </div>
         </div>
         <div className="rounded-md bg-zinc-100/80 px-1 py-1 dark:bg-white/[0.04]">
-          <div className="text-[9.5px] text-zinc-600 dark:text-zinc-400">1月前</div>
+          <div className="text-[0.59375rem] text-zinc-600 dark:text-zinc-400">1月前</div>
           <div className="font-bold text-zinc-900 dark:text-zinc-100">
             {previous1Month != null ? Math.round(previous1Month) : "—"}
           </div>

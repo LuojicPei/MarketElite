@@ -54,6 +54,7 @@ import { MarkdownReport } from "./MarkdownReport";
 import PortfolioAnalyticsCharts from "@/components/PortfolioAnalyticsCharts";
 import PortfolioPlaybookPanel from "@/components/PortfolioPlaybookPanel";
 import SpotlightBlock from "@/components/SpotlightBlock";
+import { notifyDataSynced, useAutoRefresh } from "@/hooks/useAutoRefresh";
 
 const EASE_EXPO = [0.16, 1, 0.3, 1] as const;
 
@@ -250,24 +251,38 @@ export function PortfolioWatchdogView({
     return () => window.clearInterval(timer);
   }, [autopilot?.enabled, autopilot?.next_run_at]);
 
-  useEffect(() => {
-    const poll = window.setInterval(() => {
-      fetchAutopilotStatus()
-        .then((res) => setAutopilot(res))
-        .catch(() => {});
-    }, 30000);
-    return () => window.clearInterval(poll);
+  const refreshAutopilotSilently = useCallback(async () => {
+    const res = await fetchAutopilotStatus();
+    _PORTFOLIO_SWR_CACHE.autopilot = res;
+    setAutopilot(res);
   }, []);
 
+  useAutoRefresh(refreshAutopilotSilently, 30_000, {
+    enabled: !autopilotBusy,
+    staleOnResumeMs: 25_000,
+  });
+
   const loadAll = useCallback(
-    async (forceRefresh = false) => {
-      setErrorMsg(null);
+    async (forceRefresh = false, silent = false) => {
+      if (!silent) {
+        setErrorMsg(null);
+      }
       const reqBrokerKey = getActiveBrokerCacheKey();
       setActiveBrokerId(loadClientSettings().brokerProvider);
-      if (forceRefresh || _PORTFOLIO_SWR_CACHE.brokerKey !== reqBrokerKey || _PORTFOLIO_SWR_CACHE.ledger === null) {
+      if (
+        !silent &&
+        (forceRefresh ||
+          _PORTFOLIO_SWR_CACHE.brokerKey !== reqBrokerKey ||
+          _PORTFOLIO_SWR_CACHE.ledger === null)
+      ) {
         setLoading(true);
       }
-      if (forceRefresh || _PORTFOLIO_SWR_CACHE.brokerKey !== reqBrokerKey || _PORTFOLIO_SWR_CACHE.analytics === null) {
+      if (
+        !silent &&
+        (forceRefresh ||
+          _PORTFOLIO_SWR_CACHE.brokerKey !== reqBrokerKey ||
+          _PORTFOLIO_SWR_CACHE.analytics === null)
+      ) {
         setAnalyticsLoading(true);
       }
       _PORTFOLIO_SWR_CACHE.brokerKey = reqBrokerKey;
@@ -305,9 +320,12 @@ export function PortfolioWatchdogView({
             _PORTFOLIO_SWR_CACHE.updatedAt = Date.now();
           }
           setLedger(ledRes);
+          if (!silent) setErrorMsg(null);
         })
         .catch((err) => {
-          setErrorMsg(err instanceof Error ? err.message : "加载账户持仓与复盘数据失败");
+          if (!silent) {
+            setErrorMsg(err instanceof Error ? err.message : "加载账户持仓与复盘数据失败");
+          }
         })
         .finally(() => {
           setLoading(false);
@@ -326,9 +344,16 @@ export function PortfolioWatchdogView({
         });
 
       await Promise.allSettled([pAlerts, pReviews, pAutopilot, pLedger, pAnalytics]);
+      notifyDataSynced(silent ? "portfolio-poll" : "portfolio-load");
     },
     [onAlertCountChange]
   );
+
+  const refreshPortfolioSilently = useCallback(() => loadAll(false, true), [loadAll]);
+  useAutoRefresh(refreshPortfolioSilently, 60_000, {
+    enabled: !syncing && !scanning && !busyId,
+    staleOnResumeMs: 30_000,
+  });
 
   useEffect(() => {
     void loadAll(false);
